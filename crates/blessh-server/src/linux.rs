@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     io,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -20,6 +21,7 @@ use blessh_core::{
         self, printable, CloseReason, Frame, INFO_UUID, PSM_UUID, RX_UUID, SERVICE_UUID, TX_UUID,
     },
     relay::{self, End},
+    resume::{self, Attach, Registry},
     session::{self, Preamble},
 };
 use bluer::{
@@ -100,6 +102,12 @@ struct Args {
     /// it either way.
     #[arg(long)]
     discoverable: bool,
+    /// Seconds a resumable session is kept after its channel or link went
+    /// away, for the client to resume it on a new channel (0: sessions are
+    /// not resumable). sshd's ClientAliveInterval × ClientAliveCountMax
+    /// must be longer, or sshd ends the session during the gap.
+    #[arg(long, default_value_t = 120)]
+    resume: u64,
 }
 
 /// Sessions in progress over both transports, per client device.
@@ -123,10 +131,6 @@ impl Sessions {
 
     fn has(&self, addr: Address) -> bool {
         self.per_device.contains_key(&addr)
-    }
-
-    fn devices(&self) -> Vec<Address> {
-        self.per_device.keys().copied().collect()
     }
 }
 
@@ -361,21 +365,32 @@ fn power_hint(adapter: &str) -> String {
     }
 }
 
-async fn wait_adapter(session: &bluer::Session, name: Option<&str>) -> bluer::Result<Adapter> {
+/// Waits for the adapter to appear; `Ok(None)` when `stop` completes first.
+async fn wait_adapter(
+    session: &bluer::Session,
+    name: Option<&str>,
+    stop: impl Future<Output = ()>,
+) -> bluer::Result<Option<Adapter>> {
+    tokio::pin!(stop);
     let mut warned = false;
     loop {
-        let found = match name {
-            Some(n) => session
-                .adapter_names()
-                .await?
-                .iter()
-                .any(|a| a == n)
-                .then(|| session.adapter(n))
-                .transpose()?,
-            None => session.default_adapter().await.ok(),
+        let found = tokio::select! {
+            _ = &mut stop => return Ok(None),
+            found = async {
+                match name {
+                    Some(n) => session
+                        .adapter_names()
+                        .await?
+                        .iter()
+                        .any(|a| a == n)
+                        .then(|| session.adapter(n))
+                        .transpose(),
+                    None => Ok(session.default_adapter().await.ok()),
+                }
+            } => found?,
         };
         if let Some(a) = found {
-            return Ok(a);
+            return Ok(Some(a));
         }
         if !warned {
             warn!(
@@ -384,28 +399,57 @@ async fn wait_adapter(session: &bluer::Session, name: Option<&str>) -> bluer::Re
             );
             warned = true;
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::select! {
+            _ = &mut stop => return Ok(None),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
     }
 }
 
-async fn wait_powered(adapter: &Adapter) -> bluer::Result<()> {
+/// Whether BlueZ still has the adapter.
+async fn adapter_present(session: &bluer::Session, name: &str) -> bluer::Result<bool> {
+    Ok(session.adapter_names().await?.iter().any(|a| a == name))
+}
+
+/// Resolves when the daemon should stop (SIGTERM or Ctrl-C).
+async fn stopping(sigterm: &mut tokio::signal::unix::Signal) {
+    tokio::select! {
+        _ = sigterm.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+/// Waits for the adapter to be powered; `false` when `stop` completes first.
+async fn wait_powered(adapter: &Adapter, stop: impl Future<Output = ()>) -> bluer::Result<bool> {
+    tokio::pin!(stop);
     let mut last_hint = None;
-    while !adapter.is_powered().await? {
+    loop {
+        let powered = tokio::select! {
+            _ = &mut stop => return Ok(false),
+            powered = adapter.is_powered() => powered?,
+        };
+        if powered {
+            break;
+        }
         let hint = power_hint(adapter.name());
         if last_hint.as_ref() != Some(&hint) {
             warn!("Bluetooth adapter {} is off: {hint}", adapter.name());
             last_hint = Some(hint);
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::select! {
+            _ = &mut stop => return Ok(false),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
     }
     if last_hint.is_some() {
         info!("Bluetooth adapter {} is on", adapter.name());
     }
-    Ok(())
+    Ok(true)
 }
 
 const HALF_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a stopping daemon waits for the active session to send CLOSE.
+/// How long a stopping daemon gives its sessions to end after the shutdown
+/// signal.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 /// How a session ended, for the main loop.
@@ -466,10 +510,72 @@ async fn wait_interfaces(adapter: &Adapter) -> bluer::Result<()> {
     }
 }
 
+/// Why one adapter instance's part of the daemon ended.
+enum AdapterEnd {
+    /// The adapter went away; the process and its sessions stay.
+    Removed,
+    /// The daemon is stopping.
+    Stopped,
+}
+
+/// What lives as long as the daemon: the BlueZ session, the session table,
+/// the resumable sessions and the stop signal. `serve` keeps it while the
+/// adapter goes away, and `serve_adapter` sets the adapter's part up again
+/// when it comes back.
+struct Process {
+    session: bluer::Session,
+    sessions: Shared,
+    registry: Registry,
+    shutdown_tx: watch::Sender<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    sigterm: tokio::signal::unix::Signal,
+}
+
 async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error>> {
     let session = bluer::Session::new().await?;
-    let adapter = wait_adapter(&session, args.adapter.as_deref()).await?;
-    wait_powered(&adapter).await?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut p = Process {
+        session,
+        sessions: Arc::default(),
+        registry: Registry::default(),
+        shutdown_tx,
+        shutdown_rx,
+        sigterm: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+    };
+    loop {
+        let (session, sigterm) = (&p.session, &mut p.sigterm);
+        let adapter = wait_adapter(session, args.adapter.as_deref(), stopping(sigterm)).await?;
+        let Some(adapter) = adapter else {
+            break;
+        };
+        // The adapter part is set up again if it comes back, so its
+        // removal must not end the resumable sessions.
+        let adapter_name = adapter.name().to_owned();
+        if !wait_powered(&adapter, stopping(&mut p.sigterm)).await? {
+            break;
+        }
+        match serve_adapter(&mut p, adapter, &args, &name).await? {
+            AdapterEnd::Stopped => break,
+            AdapterEnd::Removed => info!(
+                "Bluetooth adapter {adapter_name} is gone; keeping {} resumable session(s) while it comes back",
+                p.registry.len()
+            ),
+        }
+    }
+    info!("shutting down");
+    let _ = p.shutdown_tx.send(true);
+    // Detached resumable sessions end when the shutdown signal reaches
+    // them; give them a moment to close their channels and log.
+    tokio::time::sleep(SHUTDOWN_GRACE).await;
+    Ok(())
+}
+
+async fn serve_adapter(
+    p: &mut Process,
+    adapter: Adapter,
+    args: &Args,
+    name: &str,
+) -> Result<AdapterEnd, Box<dyn std::error::Error>> {
     info!(
         "adapter {} ({}), advertising as {:?}",
         adapter.name(),
@@ -481,7 +587,13 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
         Err(e) => warn!("cannot read host key {}: {e}", args.host_key.display()),
     }
 
-    let sessions: Shared = Arc::default();
+    let session = &p.session;
+    let sessions = p.sessions.clone();
+    // Resumable sessions over all channels, by token.
+    let registry = p.registry.clone();
+    // Tells the sessions that the daemon is stopping; it is set once the
+    // whole process stops, not when an adapter goes away.
+    let shutdown = p.shutdown_rx.clone();
     // The L2CAP channel is the main transport; the GATT stream stays for
     // clients that cannot open one.
     // Channels in the order clients try them.
@@ -504,8 +616,9 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     let psms: Vec<u16> = listeners.iter().map(|(_, p, _)| *p).collect();
     let psm = psms.first().copied();
 
-    let info_name = name.clone();
+    let info_name = name.to_owned();
     let info_psms = psms.clone();
+    let info_resume = args.resume;
     // The device whose stream is open or being opened. INFO tells other
     // devices that the server is busy before they subscribe: BlueZ closes a
     // notification socket of another device when a subscribed device
@@ -539,7 +652,8 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             Some(h) if h != req.device_address => is_connected(&adapter, h).await,
                             _ => false,
                         };
-                        let v = protocol::info(&name, req.mtu, busy, &psms).into_bytes();
+                        let v =
+                            protocol::info(&name, req.mtu, busy, &psms, info_resume).into_bytes();
                         protocol::read_at(&v, req.offset)
                             .map(<[u8]>::to_vec)
                             .ok_or(ReqError::InvalidOffset)
@@ -613,7 +727,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
         adapter.events().await?.boxed();
     wait_interfaces(&adapter).await?;
     let _app = adapter.serve_gatt_application(app).await?;
-    let mut adv = Some(advertise(&adapter, &name, args.discoverable).await?);
+    let mut adv = Some(advertise(&adapter, name, args.discoverable).await?);
     let channels: Vec<String> = listeners
         .iter()
         .map(|(_, p, m)| format!("PSM 0x{p:02x} (MTU {m})"))
@@ -627,18 +741,17 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
         }
     );
 
-    // Tells the sessions that the daemon is stopping.
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let accept_tasks: Vec<_> = listeners
         .into_iter()
         .map(|(l, _, _)| {
-            let (adapter, args, sessions, shutdown) = (
+            let (adapter, args, sessions, shutdown, registry) = (
                 adapter.clone(),
                 args.clone(),
                 sessions.clone(),
-                shutdown_rx.clone(),
+                shutdown.clone(),
+                registry.clone(),
             );
-            tokio::spawn(accept_loop(l, adapter, args, sessions, shutdown))
+            tokio::spawn(accept_loop(l, adapter, args, sessions, shutdown, registry))
         })
         .collect();
     tokio::pin!(rx_control, tx_control, adapter_events);
@@ -659,18 +772,15 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     let (left_tx, mut left_rx) = mpsc::unbounded_channel::<Address>();
     let mut left_watch: Option<JoinHandle<()>> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
-    loop {
+    let end = loop {
         *holder.lock().unwrap() = active.as_ref().map(|(a, _)| *a).or(pending.address());
         tokio::select! {
-            _ = sigterm.recv() => break,
-            _ = tokio::signal::ctrl_c() => break,
+            _ = p.sigterm.recv() => break AdapterEnd::Stopped,
+            _ = tokio::signal::ctrl_c() => break AdapterEnd::Stopped,
             Some(ev) = adapter_events.next() => {
                 if matches!(&ev, SessionEvent::AdapterRemoved(n) if n == adapter.name()) {
-                    // Exit with an error: systemd restarts the daemon, which
-                    // waits for the adapter and registers again.
-                    return Err(format!("Bluetooth adapter {} was removed", adapter.name()).into());
+                    break AdapterEnd::Removed;
                 }
             }
             ev = power_events.next() => match ev {
@@ -731,7 +841,14 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     }
                 }
                 Some(_) => {}
-                None => return Err("GATT application was unregistered".into()),
+                None => {
+                    // BlueZ drops the GATT application when the adapter goes
+                    // away; the daemon then waits for it to come back.
+                    if !adapter_present(session, adapter.name()).await? {
+                        break AdapterEnd::Removed;
+                    }
+                    return Err("GATT application was unregistered".into());
+                }
             },
             ev = tx_control.next() => match ev {
                 Some(CharacteristicControlEvent::Notify(writer)) => {
@@ -761,7 +878,12 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     }
                 }
                 Some(_) => {}
-                None => return Err("GATT application was unregistered".into()),
+                None => {
+                    if !adapter_present(session, adapter.name()).await? {
+                        break AdapterEnd::Removed;
+                    }
+                    return Err("GATT application was unregistered".into());
+                }
             },
             Some(addr) = left_rx.recv() => {
                 if deferred_disconnect.is_some_and(|(a, _)| a == addr) {
@@ -801,7 +923,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                 // here raced with reconnecting clients in tests, so it is opt-in.
                 if args.readvertise {
                     adv = None;
-                    match advertise(&adapter, &name, args.discoverable).await {
+                    match advertise(&adapter, name, args.discoverable).await {
                         Ok(h) => adv = Some(h),
                         Err(e) => error!("re-registering advertisement failed: {e}"),
                     }
@@ -809,7 +931,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             }
             _ = tick.tick() => {
                 if adv.is_none() && adapter.is_powered().await.unwrap_or(false) {
-                    match advertise(&adapter, &name, args.discoverable).await {
+                    match advertise(&adapter, name, args.discoverable).await {
                         Ok(h) => adv = Some(h),
                         Err(e) => debug!("advertising retry failed: {e}"),
                     }
@@ -873,7 +995,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             };
             let adapter = adapter.clone();
             let args = args.clone();
-            let shutdown = shutdown_rx.clone();
+            let shutdown = shutdown.clone();
             active = Some((
                 addr,
                 tokio::spawn(async move {
@@ -881,31 +1003,43 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                 }),
             ));
         }
-    }
+    };
 
-    info!("shutting down");
+    // Stopping clients learn why: the GATT session sends CLOSE 3, and a
+    // resumable session sends a CLOSE record, instead of seeing a lost
+    // link and waiting out a resume window. A removed adapter is not the
+    // daemon stopping: its resumable sessions stay.
+    let stopped = matches!(&end, AdapterEnd::Stopped);
+    if stopped {
+        let _ = p.shutdown_tx.send(true);
+    }
+    // Nothing of this adapter may outlive it: the next adapter binds its
+    // own address and registers its own application and advertisement.
+    // Aborting the accept tasks also drops their L2CAP listeners.
     for t in &accept_tasks {
         t.abort();
     }
-    let others = sessions.lock().unwrap().devices();
-    // The GATT session sends CLOSE, so the client learns why it ended
-    // instead of keeping an idle link to a server that is gone; L2CAP
-    // sessions end with their channel.
-    let _ = shutdown_tx.send(true);
-    if let Some((addr, mut task)) = active {
-        if tokio::time::timeout(SHUTDOWN_GRACE, &mut task)
-            .await
-            .is_err()
-        {
+    if let Some(w) = left_watch.take() {
+        w.abort();
+    }
+    if let Some((addr, mut task)) = active.take() {
+        if stopped {
+            // Give the session its grace to send CLOSE 3, then abort one
+            // that does not end and drop the link.
+            if tokio::time::timeout(SHUTDOWN_GRACE, &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
+            disconnect_now(&adapter, addr).await;
+        } else {
             task.abort();
         }
-        disconnect_now(&adapter, addr).await;
     }
-    for addr in others {
-        disconnect_now(&adapter, addr).await;
-    }
+    drop(_app);
     drop(adv);
-    Ok(())
+    Ok(end)
 }
 
 /// Disconnects a device in the background. Device1.Disconnect can take
@@ -1174,15 +1308,21 @@ async fn accept_loop(
     args: Args,
     sessions: Shared,
     shutdown: watch::Receiver<bool>,
+    registry: Registry,
 ) {
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
                 let guard = ChannelGuard::new(&sessions, peer.addr, &adapter, &shutdown);
-                let (args, sessions, shutdown) = (args.clone(), sessions.clone(), shutdown.clone());
+                let (args, sessions, shutdown, registry) = (
+                    args.clone(),
+                    sessions.clone(),
+                    shutdown.clone(),
+                    registry.clone(),
+                );
                 tokio::spawn(async move {
-                    run_l2cap_session(stream, peer, args, sessions, shutdown).await;
-                    drop(guard);
+                    run_l2cap_session(stream, peer, guard, args, sessions, shutdown, registry)
+                        .await;
                 });
             }
             Err(e) => {
@@ -1201,14 +1341,18 @@ async fn refuse(mut stream: Stream, hello: &channel::Header, reason: &str) {
 }
 
 /// Runs one session over an L2CAP channel: raw SSH between the channel and
-/// the session socket. Logged like a GATT session, with the same id in the
-/// session unit's journal.
+/// the session socket, or records when the client asked for a resumable
+/// session. A hello that resumes a session hands the channel to that
+/// session. Logged like a GATT session, with the same id in the session
+/// unit's journal. `guard` counts the channel for as long as it is open.
 async fn run_l2cap_session(
     mut stream: Stream,
     peer: SocketAddr,
+    guard: ChannelGuard,
     args: Args,
     sessions: Shared,
     mut shutdown: watch::Receiver<bool>,
+    registry: Registry,
 ) {
     let addr = peer.addr;
     let hello = match tokio::time::timeout(
@@ -1227,6 +1371,25 @@ async fn run_l2cap_session(
             return;
         }
     };
+    if args.resume > 0 {
+        if let Some(req) = resume::parse_resume(&hello.options) {
+            let tag = resume::token_tag(&req.token);
+            let attach = Attach {
+                channel: Box::new(stream),
+                hello,
+                keep: Box::new(guard),
+                peer: addr.to_string(),
+            };
+            match registry.route(&req.token, attach) {
+                Ok(()) => info!("{addr}: channel resumes session {tag}…"),
+                Err(a) => {
+                    info!("{addr}: cannot resume session {tag}…: unknown or expired");
+                    resume::refuse_resume(a, "unknown or expired session").await;
+                }
+            }
+            return;
+        }
+    }
     let address_type = match peer.addr_type {
         AddressType::LePublic => "public",
         AddressType::LeRandom => "random",
@@ -1273,14 +1436,44 @@ async fn run_l2cap_session(
             return;
         }
     };
+    let stopping = async {
+        let _ = shutdown.wait_for(|s| *s).await;
+    };
+    if args.resume > 0 {
+        if let Some(_replay) = resume::parse_resumable(&hello.options) {
+            info!("{addr}: session {id}: resumable SSH session started");
+            let attach = Attach {
+                channel: Box::new(stream),
+                hello,
+                keep: Box::new(guard),
+                peer: addr.to_string(),
+            };
+            let config = resume::Config {
+                linger: Duration::from_secs(args.resume),
+                replay: resume::DEFAULT_REPLAY,
+            };
+            let log_id = id.clone();
+            let summary = resume::serve(local, attach, registry, config, stopping, |line| {
+                info!("{addr}: session {log_id}: {line}")
+            })
+            .await;
+            info!(
+                "{addr}: session {id}: ended after {}s, {} bytes from client, {} bytes to client, {} resumes: {}",
+                started.elapsed().as_secs(),
+                summary.from_client,
+                summary.to_client,
+                summary.resumes,
+                summary.end
+            );
+            drop(counted);
+            return;
+        }
+    }
     if let Err(e) = channel::accept(&mut stream, &hello).await {
         info!("{addr}: session {id}: channel handshake failed: {e}");
         return;
     }
     info!("{addr}: session {id}: SSH session started");
-    let stopping = async {
-        let _ = shutdown.wait_for(|s| *s).await;
-    };
     let result = relay::run(stream, local, bluez::is_link_end, stopping).await;
     let (end, from_client, to_client) = match &result {
         Ok(o) => (
@@ -1302,4 +1495,5 @@ async fn run_l2cap_session(
         started.elapsed().as_secs()
     );
     drop(counted);
+    drop(guard);
 }
