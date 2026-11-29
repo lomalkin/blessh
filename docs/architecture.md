@@ -48,7 +48,9 @@ can still ask for it: BlueZ before 5.67 opens EATT to connecting phones
 (the server package turns that off, see linux.md, "Bookworm"), and
 bluetoothd on a Linux machine pairs on its own with a peer that publishes a
 GATT service requiring encryption (BLE MIDI from WirePlumber; documented,
-not fixable here).
+not fixable here). The same makes bluetoothd try to pair with an iPhone
+that connects to a Linux server, and some BlueZ versions then drop the
+link (linux.md, "iPhone and iPad clients").
 
 ## Transports
 

@@ -33,12 +33,12 @@ without it and says so.
 `blessh server enable` (it asks for sudo) enables and starts
 `blessh-session.socket` and `blessh-server.service`, then prints what
 `blessh server status` prints: a table of checks (BlueZ version, EATT on
-Bookworm, Bluetooth service and adapters, sshd configuration, the server,
-whether it shows in device lists; each OK, WARN, FAIL or NOTE with what
-to do), the name, the SSH host key fingerprint and the login policy BLE
-sessions get. `blessh server status` checks sshd's view of its
-configuration only as root (`sudo blessh server status`). The fingerprint
-alone:
+Bookworm, iPhone clients, Bluetooth service and adapters, sshd
+configuration, the server, whether it shows in device lists; each OK, WARN,
+FAIL or NOTE with what to do), the name, the SSH host key fingerprint and
+the login policy BLE sessions get. `blessh server status` checks sshd's view
+of its configuration only as root (`sudo blessh server status`). The
+fingerprint alone:
 
 ```
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -176,3 +176,67 @@ configuration nor bluetoothd is touched; the journal of
   `/etc/bluetooth/main.conf` is left alone: `Channels = 1` already turns
   EATT off; a larger value means the administrator wants EATT, and phones
   will then be asked to pair.
+
+## iPhone and iPad clients
+
+bluetoothd drops an iPhone or iPad that connects to a Linux server, or
+tries to pair with it, although blessh needs neither. There is no blessh
+client for iOS in this repository yet; clients written by others meet
+this.
+
+When a device connects, bluetoothd also acts as a GATT client towards it
+and its battery plugin reads the device's Battery Level. An iPhone
+protects that value: the read fails with Insufficient Authentication,
+bluetoothd asks the phone to pair, and the kernel refuses the phone's
+pairing request, since the adapter is not pairable. The phone shows no
+pairing prompt. What follows depends on the BlueZ version:
+
+| BlueZ | Seen on | What happens |
+|---|---|---|
+| 5.85 | Ubuntu 26.04 | bluetoothd disconnects the phone 4 to 5 seconds after it connected |
+| 5.82 | Raspberry Pi OS (Debian 13) | the link stays up |
+| 5.66 | Raspberry Pi OS (Debian 12) | the pairing attempt repeats about once a second and the link ends after about 26 seconds |
+
+The blessh server takes no part in this exchange: any BLE app on the phone
+that connects to the machine sees the same. `blessh server status` says
+whether it applies to this machine. Android, Linux and macOS clients are
+not affected.
+
+Two settings stop it. Both change bluetoothd for the whole machine, so the
+package applies neither:
+
+* Start bluetoothd without its battery plugin. The machine then no longer
+  shows the battery level of Bluetooth LE devices connected to it; nothing
+  else changes. The link stayed up with BlueZ 5.66, 5.82 and 5.85.
+
+  ```
+  sudo systemctl edit bluetooth
+  ```
+
+  ```
+  [Service]
+  ExecStart=
+  ExecStart=/usr/libexec/bluetooth/bluetoothd -P battery
+  ```
+
+  ```
+  sudo systemctl restart bluetooth
+  ```
+
+  Use the path of bluetoothd that `systemctl cat bluetooth` shows, and keep
+  the options it already has.
+* Turn bluetoothd's GATT client off: `Client = false` in the `[GATT]`
+  section of `/etc/bluetooth/main.conf` (BlueZ 5.82 and 5.85 have the
+  setting; the `main.conf` of 5.66 does not list it), then `sudo systemctl
+  restart bluetooth`. This goes further: Bluetooth LE keyboards, mice and
+  other devices that this machine uses as a GATT client stop working, and
+  so does the GATT stream of the blessh client on this machine. The link
+  stayed up with BlueZ 5.85.
+
+Restarting bluetooth restarts the blessh server and ends its sessions.
+
+These are observations of one or two connections per case, made with an
+iPhone and a general BLE app. BlueZ knows the behaviour: its battery
+plugin and iOS ([bluez#67](https://github.com/bluez/bluez/issues/67)), and
+plugins that raise the security of a link that needs none
+([bluez#1789](https://github.com/bluez/bluez/issues/1789)).
