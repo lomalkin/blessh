@@ -322,7 +322,7 @@ pub fn info_gatt(info: &str) -> bool {
 pub fn info_psms(info: &str) -> Vec<u16> {
     if info_value(info, "chan")
         .and_then(|v| v.parse::<u8>().ok())
-        .map_or(true, |v| v == 0)
+        .is_none_or(|v| v == 0)
     {
         return Vec::new();
     }
