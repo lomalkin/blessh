@@ -24,7 +24,7 @@ OUT=$BUILD_DIR/out/$VER
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-docker run --rm -e HOME=/root -v "$src:/src" -v "$BUILD_DIR/cargo-registry:/opt/cargo/registry" -w /src blessh-build sh -euc "
+docker run --rm -e HOME=/root -e BLESSH_VERSION="${VER%-*}" -v "$src:/src" -v "$BUILD_DIR/cargo-registry:/opt/cargo/registry" -w /src blessh-build sh -euc "
   trap 'chown -R $(id -u):$(id -g) /src /opt/cargo/registry' EXIT
   cargo fmt --check
   cargo clippy --all-targets -- -D warnings

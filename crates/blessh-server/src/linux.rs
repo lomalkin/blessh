@@ -48,7 +48,7 @@ use tokio::{
 };
 
 #[derive(Parser, Debug, Clone)]
-#[command(version, about = "SSH over Bluetooth LE: BlueZ GATT server")]
+#[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: BlueZ GATT server")]
 struct Args {
     /// Bluetooth adapter to use (default: BlueZ default adapter).
     #[arg(long)]

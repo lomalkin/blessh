@@ -185,6 +185,8 @@ jobs:
           id=$(security find-identity -p codesigning "$kc" | awk '/^ *1\)/ { print $2; exit }')
           [ -n "$id" ] || { echo "no code signing identity in BLESSH_SIGN_P12"; exit 1; }
           echo "BLESSH_SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: Build version
+        run: ci/deb-version.sh >> "$GITHUB_ENV"
       - name: Tarball
         run: packaging/macos/build-tarball.sh
       - name: Check the program

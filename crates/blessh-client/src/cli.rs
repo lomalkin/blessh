@@ -43,7 +43,7 @@ how. To reach a host named scan, proxy or server, give a user
 `blessh scan --help` and `blessh proxy --help` list their options.";
 
 #[derive(Parser, Debug)]
-#[command(name = "blessh", version, disable_help_subcommand = true)]
+#[command(name = "blessh", version = blessh_core::VERSION, disable_help_subcommand = true)]
 pub enum Cmd {
     /// List servers in range.
     Scan(ScanArgs),

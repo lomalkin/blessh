@@ -121,7 +121,7 @@ fn main() {
             0
         }
         Some("-V") | Some("--version") => {
-            println!("blessh {}", env!("CARGO_PKG_VERSION"));
+            println!("blessh {}", blessh_core::VERSION);
             0
         }
         Some(_) if !cli::names_server(&args[1..]) => pick::run(&args[1..]),

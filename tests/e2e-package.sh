@@ -139,6 +139,9 @@ blessh --help | grep -q '^Usage: blessh \[ssh options\]'
 check "client prints its usage" $?
 blessh --version | grep -q '^blessh [0-9]'
 check "client prints its version" $?
+# A package build prints the package's version without the Debian revision.
+[ "$(blessh --version)" = "blessh $(dpkg-query -W -f='${Version}' blessh | sed 's/-[^-]*$//')" ]
+check "the version is the package's ($(blessh --version))" $?
 blessh proxy --help > /dev/null && blessh scan --help > /dev/null
 check "client subcommands" $?
 
