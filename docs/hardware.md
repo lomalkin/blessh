@@ -278,6 +278,76 @@ after 26 s, 1 of 1. With bluetoothd started with `-P battery` the link
 stayed up on all three, 1 of 1 each; with `Client = false` on the laptop,
 1 of 1.
 
+### blessh 0.3.2 before release
+
+A CI build of the trunk (`0.3.1~ci46`) on 2026-11-29. Debian packages on
+the Pi 3 B+ (BlueZ 5.82), two Pi Zero 2 W (one on Debian 12 with BlueZ
+5.66, one on Debian 13 with a 6.18 kernel and BlueZ 5.82), a Pi 5 (5.82)
+and the Linux laptop (Ubuntu 26.04, BlueZ 5.85); the Homebrew formula from
+a local tap on the MacBook (macOS 15.7), which kept the Bluetooth
+permission and restarted the server by itself; the Android 11 phone with
+ConnectBot blessh, driven through adb; a second MacBook (macOS 27.2) with
+the released 0.3.1 as a client.
+
+* The fix of this release, large output to the phone (`sudo dmesg`, `seq
+  1 20000`, the GPL-3 text, `seq 1 100000`): 11 of 11 runs completed on
+  the two Pi Zero 2 W, where 0.3.1 froze 3 of 3 on the first of them, and
+  all runs on the Pi 3 B+, the laptop and the MacBook. No write to the
+  channel above 1024 bytes, the server below 1 % of a core. On the wire:
+  15 to 18 KB/s from the Pi Zero 2 W, 38 from the Pi 3 B+, 57 to 59 from
+  the laptop, 67 to 72 from the MacBook; the text reaches the phone's
+  screen at about 100 KB/s at most, whatever the server.
+* The phone, on every server: `htop`, Ctrl-C during `yes`, six short
+  sessions in a row, Bluetooth switched off on the phone with a command
+  running (the session ended on the server within a second, the command
+  with it), reconnect. On the laptop, the Pi 3 B+ and the MacBook also two
+  sessions on one link; on the laptop and the Pi 3 B+ a rotated screen
+  (`stty size` follows) and a session idle for 12 minutes. The GATT stream
+  (server with `--no-l2cap`) on the laptop, the Pi 3 B+ and the Pi Zero 2
+  W: login and output pass. S14 was not run for an hour, and switching
+  Bluetooth off on Android closes the channel in order, so S8 was not a
+  loss of the radio link.
+* Linux to Linux, `e2e-bench.sh -s 2` and `e2e-cycles.sh -n 5 -m all`: the
+  four pairs of a Pi Zero 2 W with the Pi 3 B+ 9 of 9 and 10 of 10 each,
+  200 KB in 91 to 126 s each way; the laptop and the Pi 3 B+ both ways 9
+  of 9 and 10 of 10 (8.7 to 16 KB/s), with stage 3 from the laptop 14 of
+  14; the laptop to the Pi 5 9 of 9 and 10 of 10.
+* macOS: the MacBook to the Pi 5 9 of 9 (10.5 KB/s each way); the laptop
+  to the MacBook stage 3, 14 of 14; the MacBook to the laptop 9 of 9 (24
+  KB/s each way) and 10 of 10; the released 0.3.1 client on the second
+  MacBook to the Pi 5 and to the MacBook, 6 of 6. With `RUST_LOG=debug` on
+  the MacBook as client, five sessions closed within 1 to 2 s (0.3.1 hung
+  there); the server side of that fix was not run with debug logging.
+* Two Pi Zero 2 W with each other: uploads 6 of 6, but downloads of 100
+  KB stalled part of the time when the board on Debian 12 was the server,
+  with the released 0.3.1 as well (3 of 5 with 0.3.1 on both boards; 1 of
+  3 and, in an earlier run, 4 of 6 with the build under test). The other
+  direction completed 3 of 3 with each. During a stall the link stays up,
+  the server waits with nothing left to write, the client waits, and the
+  HCI counters of both boards stand still; the client had 0 or exactly
+  65536 bytes. It sits below blessh, like the stalls on controllers
+  without LE Data Length Extension in backlog.md.
+* The Pi 5 as a client to the MacBook: link setup failed (HCI 0x3e) in 5
+  of 20 sessions with the released 0.3.1 and 7 of 20 with the build under
+  test; its signal is the weakest on the bench, and its client role failed
+  in earlier releases too (above). As a server it passed.
+* The MacBook, its lid closed, slept between short wakes until it was kept
+  awake (`caffeinate`): at every sleep its server logs "Bluetooth went
+  away" and is started again, and a connection that arrives then fails. A
+  session open from a Linux client stood still through five sleeps in 25
+  minutes and went on at each wake; with the MacBook as the client, a
+  sleep ended the session.
+* Controllers hung without a session being at fault, each time until a
+  reboot: the Pi 3 B+ twice (command tx timeout, hardware error 0x00), the
+  Pi Zero 2 W on Debian 12 several times, the one on Debian 13 once.
+* `tests/e2e-vhci.sh` did not run on the laptop (kernel 7.0, BlueZ 5.85):
+  btvirt reports an advertisement only when scanning or advertising is
+  switched on, bluetoothd drops it, and the script's `pkill -x blessh`
+  matches its own daemon. With workarounds outside the tree the L2CAP
+  steps passed (100 KB each way twice, two sessions on one link, the
+  session limit, link loss, reconnect); the GATT step did not run. Unit
+  tests and the loopback test also passed built with AddressSanitizer.
+
 ## Clients
 
 | Date | Client | OS | App build | Server | Result | Notes |
