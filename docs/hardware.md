@@ -269,8 +269,8 @@ working.
 
 ### After 0.3.1: an iPhone and bluetoothd
 
-On 2026-11-29, an iPhone with a general BLE app connecting to the Linux
-servers, recorded with btmon; the results are in linux.md, "iPhone and
+On 2026-11-29, an iPhone 16e (iOS 27.2.1) with a general BLE app connecting
+to the Linux servers, recorded with btmon; the results are in linux.md, "iPhone and
 iPad clients". As installed: the Linux laptop (BlueZ 5.85) dropped the
 phone after 4.3 to 4.7 s, 3 of 3; the Pi 3 B+ (5.82) kept the link, 1 of
 1; the Pi Zero 2 W (5.66) repeated the pairing attempt and the link ended

@@ -236,7 +236,7 @@ package applies neither:
 Restarting bluetooth restarts the blessh server and ends its sessions.
 
 These are observations of one or two connections per case, made with an
-iPhone and a general BLE app. BlueZ knows the behaviour: its battery
+iPhone 16e (iOS 27.2.1) and a general BLE app. BlueZ knows the behaviour: its battery
 plugin and iOS ([bluez#67](https://github.com/bluez/bluez/issues/67)), and
 plugins that raise the security of a link that needs none
 ([bluez#1789](https://github.com/bluez/bluez/issues/1789)).
