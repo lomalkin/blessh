@@ -15,7 +15,7 @@ use log::{error, info};
 
 #[derive(Parser, Debug)]
 #[command(
-    version,
+    version = blessh_core::VERSION,
     about = "Logs the BLE session preamble, then runs the session command"
 )]
 struct Args {

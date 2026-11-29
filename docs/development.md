@@ -71,7 +71,11 @@ README links it as `releases/latest/download/install.sh`, so every
 release must carry it) and publishes a GitHub release with `SHA256SUMS`, the notes
 from `docs/releases/<tag>.md` if present and the commit subjects since the
 previous tag. Untagged CI builds are versioned `X.Y.Z~ciN`, which sorts
-before the `X.Y.Z` release.
+before the `X.Y.Z` release. `blessh --version` prints the same and the
+commit, `blessh X.Y.Z~ciN (c7b971c)`: package builds pass the version to
+the compiler as `BLESSH_VERSION` (`ci/deb-version.sh`), CI passes the
+commit as `BLESSH_COMMIT`. A plain `cargo build` prints the workspace
+version and the commit of the work tree.
 
 Repository secrets used by the release:
 

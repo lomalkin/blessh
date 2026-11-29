@@ -34,7 +34,7 @@ use tokio::{
 };
 
 #[derive(Parser, Debug, Clone)]
-#[command(version, about = "SSH over Bluetooth LE: CoreBluetooth server")]
+#[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: CoreBluetooth server")]
 pub(crate) struct Args {
     /// Advertised name, by host name rules (default: from --name-file,
     /// else the computer's HostName or ComputerName, read at every start;
