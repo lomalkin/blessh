@@ -304,9 +304,8 @@ the released 0.3.1 as a client.
   sessions on one link; on the laptop and the Pi 3 B+ a rotated screen
   (`stty size` follows) and a session idle for 12 minutes. The GATT stream
   (server with `--no-l2cap`) on the laptop, the Pi 3 B+ and the Pi Zero 2
-  W: login and output pass. S14 was not run for an hour, and switching
-  Bluetooth off on Android closes the channel in order, so S8 was not a
-  loss of the radio link.
+  W: login and output pass. Switching Bluetooth off on Android closes the
+  channel in order, so S8 was not a loss of the radio link.
 * Linux to Linux, `e2e-bench.sh -s 2` and `e2e-cycles.sh -n 5 -m all`: the
   four pairs of a Pi Zero 2 W with the Pi 3 B+ 9 of 9 and 10 of 10 each,
   200 KB in 91 to 126 s each way; the laptop and the Pi 3 B+ both ways 9
@@ -340,6 +339,13 @@ the released 0.3.1 as a client.
 * Controllers hung without a session being at fault, each time until a
   reboot: the Pi 3 B+ twice (command tx timeout, hardware error 0x00), the
   Pi Zero 2 W on Debian 12 several times, the one on Debian 13 once.
+* The build of the trunk at version 0.3.2 (`0.3.2~ci51`), the same code
+  with the new version number: installed with apt over the released 0.3.1
+  on a Pi Zero 2 W, the package restarted the running server and printed
+  its status; `brew upgrade` from 0.3.1 on the MacBook, the server
+  restarted itself with the new program and kept the Bluetooth
+  permission. A session from the laptop to the Pi 3 B+ that stayed silent
+  for 61 minutes was alive at the end (S14).
 * `tests/e2e-vhci.sh` did not run on the laptop (kernel 7.0, BlueZ 5.85):
   btvirt reports an advertisement only when scanning or advertising is
   switched on, bluetoothd drops it, and the script's `pkill -x blessh`
