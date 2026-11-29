@@ -13,7 +13,7 @@ VER=${1:-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)~local-1}
 DOCKER=${DOCKER:-docker}
 $DOCKER build -q -t blessh-deb-builder -f tests/docker/Dockerfile.deb tests/docker > /dev/null
 mkdir -p dist
-$DOCKER run --rm -e BLESSH_VERSION="${VER%-*}" -v "$PWD:/src" -v blessh-cargo-registry:/root/.cargo/registry -v blessh-deb-target:/src/target \
+$DOCKER run --rm -e BLESSH_VERSION="${VER%-*}" -e BLESSH_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)" -v "$PWD:/src" -v blessh-cargo-registry:/root/.cargo/registry -v blessh-deb-target:/src/target \
     blessh-deb-builder sh -ec "
     for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
         rm -f target/\$t/debian/*.deb

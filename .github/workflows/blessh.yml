@@ -17,6 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The commit blessh --version names: of a pull request its head, not the
+  # merge commit that is built.
+  BLESSH_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   test:

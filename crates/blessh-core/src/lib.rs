@@ -10,11 +10,7 @@ pub mod protocol;
 pub mod relay;
 pub mod session;
 
-/// The version every command prints. Package builds set `BLESSH_VERSION`
-/// to the package's version, so that a build between releases
-/// (`X.Y.Z~ciN`) can be told from the release; other builds have the
-/// workspace version.
-pub const VERSION: &str = match option_env!("BLESSH_VERSION") {
-    Some(v) => v,
-    None => env!("CARGO_PKG_VERSION"),
-};
+/// The version every command prints, with the commit it was built from:
+/// `0.3.1 (cd16946)`, or `0.3.1~ci45 (c7b971c)` for a package built between
+/// releases (build.rs).
+pub const VERSION: &str = env!("BLESSH_BUILD");

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Prints DEB_VERSION (with Debian revision) and BLESSH_VERSION (without
-# it: what the program built with it prints as its version) for $GITHUB_ENV.
+# it: what the program built with it prints as its version, followed by
+# the commit, see crates/blessh-core/build.rs) for $GITHUB_ENV.
 # Tag builds (blessh-vX.Y.Z) are releases: X.Y.Z-1; the tag must match the
 # workspace version in Cargo.toml. Other builds are X.Y.Z~ciN-1, which
 # sorts before the X.Y.Z release.
