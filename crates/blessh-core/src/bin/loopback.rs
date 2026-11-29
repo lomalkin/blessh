@@ -61,7 +61,7 @@ impl PacketTx for AirTx {
             // Deliver the newer packet first, then the held one.
             self.tx.send(pkt.to_vec()).map_err(|_| gone())?;
             self.tx.send(prev).map_err(|_| gone())?;
-        } else if self.reorder_every > 0 && self.count % self.reorder_every == 0 {
+        } else if self.reorder_every > 0 && self.count.is_multiple_of(self.reorder_every) {
             *held = Some(pkt.to_vec());
             // Release a held packet if nothing follows soon.
             let (held, tx) = (self.held.clone(), self.tx.clone());

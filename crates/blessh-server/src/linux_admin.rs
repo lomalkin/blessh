@@ -262,7 +262,7 @@ fn check_bluez() -> Option<(u32, u32)> {
 /// service's eatt-off turns it off unless main.conf sets Channels
 /// (docs/linux.md, "Bookworm").
 fn check_eatt(bluez: Option<(u32, u32)>) {
-    if bluez.map_or(true, |v| v >= (5, 67)) {
+    if bluez.is_none_or(|v| v >= (5, 67)) {
         return;
     }
     let channels = parse_channels(&std::fs::read_to_string(MAIN_CONF).unwrap_or_default());

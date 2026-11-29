@@ -73,7 +73,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let first = args.get(1).map(String::as_str);
     let server =
-        first == Some("server") && args.get(2).map_or(true, |c| blessh_server::is_command(c));
+        first == Some("server") && args.get(2).is_none_or(|c| blessh_server::is_command(c));
     let printing = match first {
         Some("server") => !matches!(args.get(2).map(String::as_str), Some("run" | "session")),
         Some("scan" | "-h" | "--help" | "help" | "-V" | "--version") | None => true,
