@@ -49,7 +49,7 @@ attribution (no `Co-Authored-By` for tools, no "Generated with" lines).
 | [architecture.md](architecture.md) | Principles, platforms, transports, components, session model |
 | [protocol.md](protocol.md) | The specification: requirements for clients and servers, discovery, names, GATT service, L2CAP channel and handshake, BleStream, test vectors |
 | [compatibility.md](compatibility.md) | What installed clients rely on and how the protocol grows |
-| [linux.md](linux.md) | Linux: packages, server settings, logs and audit, requirements, desktop systems, Bookworm |
+| [linux.md](linux.md) | Linux: packages, server settings, logs and audit, requirements, desktop systems, Bookworm, iPhone and iPad clients |
 | [macos-server.md](macos-server.md) | The macOS server: setup, names, logs, and how it reaches sshd (the options compared) |
 | [client.md](client.md) | The `blessh` command: usage, server names, transports and fallback, Linux and macOS notes |
 | [development.md](development.md) | Layout, checks, macOS builds, releases and their secrets |

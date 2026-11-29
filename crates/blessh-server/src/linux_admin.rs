@@ -25,6 +25,8 @@ const SSHD_CONFIG: &str = "/etc/blessh/sshd_config";
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const MAIN_CONF: &str = "/etc/bluetooth/main.conf";
 const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
+const IPHONE_DOC: &str =
+    "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#iphone-and-ipad-clients";
 
 #[derive(Parser, Debug)]
 struct Args {}
@@ -122,6 +124,61 @@ fn parse_channels(main_conf: &str) -> Option<u32> {
             (k.trim() == "Channels").then(|| v.trim().parse().ok())?
         })
         .next_back()
+}
+
+/// The `Client` setting in bluetoothd's main.conf (the last one wins).
+fn parse_gatt_client(main_conf: &str) -> Option<bool> {
+    main_conf
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once('=')?;
+            (k.trim() == "Client").then(|| v.trim().parse().ok())?
+        })
+        .next_back()
+}
+
+/// Whether bluetoothd's command line leaves the battery plugin out:
+/// `-P`/`--noplugin` with it, or `-p`/`--plugin` without it.
+fn battery_plugin_off(args: &[String]) -> bool {
+    let lists = |short: &str, long: &str| -> Vec<String> {
+        let mut found = Vec::new();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            let value = if a == short || a == long {
+                it.next().cloned()
+            } else if let Some(v) = a.strip_prefix(&format!("{long}=")) {
+                Some(v.to_owned())
+            } else {
+                a.strip_prefix(short)
+                    .filter(|v| !a.starts_with("--") && !v.is_empty())
+                    .map(str::to_owned)
+            };
+            found.extend(value);
+        }
+        found
+    };
+    let names = |list: &[String]| list.iter().any(|l| l.split(',').any(|n| n == "battery"));
+    let only = lists("-p", "--plugin");
+    names(&lists("-P", "--noplugin")) || (!only.is_empty() && !names(&only))
+}
+
+/// The arguments of the running bluetoothd, from /proc.
+fn bluetoothd_args() -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter(|e| {
+            std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "bluetoothd")
+        })
+        .find_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .map(|raw| {
+            raw.split(|b| *b == 0)
+                .skip(1)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The server's options from /etc/default/blessh (`BLESSH_ARGS="..."`).
@@ -225,6 +282,28 @@ fn check_eatt(bluez: Option<(u32, u32)>) {
             "the server turns it off when it starts",
         ),
         None => check("EATT", "off (kernel ECRED)", Level::Ok, ""),
+    }
+}
+
+/// bluetoothd reads the Battery Level of a device that connects; an iPhone
+/// protects it, so bluetoothd asks to pair and may then drop the link
+/// (docs/linux.md, "iPhone and iPad clients"). Returns whether that applies.
+fn check_iphone() -> bool {
+    let conf = std::fs::read_to_string(MAIN_CONF).unwrap_or_default();
+    if parse_gatt_client(&conf) == Some(false) {
+        check("iPhone clients", "GATT client off", Level::Ok, "");
+        false
+    } else if battery_plugin_off(&bluetoothd_args()) {
+        check("iPhone clients", "battery plugin off", Level::Ok, "");
+        false
+    } else {
+        check(
+            "iPhone clients",
+            "may be disconnected",
+            Level::Note,
+            "bluetoothd asks them to pair (iPhone, below)",
+        );
+        true
     }
 }
 
@@ -424,6 +503,7 @@ fn status() -> i32 {
     let args = server_args(&std::fs::read_to_string(DEFAULTS).unwrap_or_default());
     let bluez = check_bluez();
     check_eatt(bluez);
+    let iphone = check_iphone();
     check_bluetooth_service();
     let adapter_ok = check_adapters();
     let dump = check_sshd();
@@ -453,6 +533,9 @@ fn status() -> i32 {
         &format!("BLESSH_ARGS in {DEFAULTS}, then sudo systemctl restart blessh-server"),
     );
     info("Logs", "journalctl -u blessh-server -u 'blessh-session@*'");
+    if iphone {
+        info("iPhone", IPHONE_DOC);
+    }
     if running {
         0
     } else {
@@ -481,6 +564,38 @@ mod tests {
             parse_channels("[GATT]\n  Channels=3\nChannels = 2"),
             Some(2)
         );
+    }
+
+    #[test]
+    fn gatt_client() {
+        assert_eq!(parse_gatt_client("[GATT]\n#Client = true\n"), None);
+        assert_eq!(parse_gatt_client("[GATT]\nClient = false\n"), Some(false));
+        assert_eq!(
+            parse_gatt_client("Client=false\n  Client = true"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn battery_plugin() {
+        let off = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            battery_plugin_off(&args)
+        };
+        assert!(!off(""));
+        assert!(!off("--experimental -P midi"));
+        assert!(off("-P battery"));
+        assert!(off("-Pmidi,battery"));
+        assert!(off("--noplugin=battery,midi"));
+        assert!(off("--noplugin battery"));
+        assert!(off("--plugin=hog"));
+        assert!(!off("-p hog,battery"));
+        assert!(!off("--plugin=battery -d"));
+    }
+
+    #[test]
+    fn iphone_lines_fit() {
+        assert!(format!("  {:<9} {IPHONE_DOC}", "iPhone").len() <= 100);
     }
 
     #[test]

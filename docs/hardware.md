@@ -253,6 +253,31 @@ machines on 2026-11-02 (the phone not available):
 * Sessions with gaps: 77/84; the failures were the Pi Zero 2 W's TX stall
   (6) and one link lost. Killed clients: 2 cases, next sessions 6/6.
 
+### After 0.3.1: large output to a phone
+
+On 2026-11-29, the Android 11 phone with ConnectBot blessh (L2CAP, the
+phone's receive MTU 65535) to the Pi Zero 2 W (BlueZ 5.66, 27-byte LE
+buffers, no LE Data Length Extension). With 0.3.1 a session froze on
+large output every time, 3 of 3 (`sudo dmesg`, `seq 1 20000`, the GPL-3
+text): the first 6 to 7 KB arrived, then the server used a whole core
+while every `sendto` on the channel failed with EAGAIN on one SDU of 6.6
+to 16.6 KB; the kernel log stayed clean and the link stayed up. The Pi 3
+B+ (251-byte LE buffers) completed the same output with 0.3.1, 2 of 2.
+With a CI build that writes at most 1024 bytes to the channel at a time,
+the Pi Zero 2 W completed all three, with `htop` and Ctrl-C during output
+working.
+
+### After 0.3.1: an iPhone and bluetoothd
+
+On 2026-11-29, an iPhone 16e (iOS 27.2.1) with a general BLE app connecting
+to the Linux servers, recorded with btmon; the results are in linux.md, "iPhone and
+iPad clients". As installed: the Linux laptop (BlueZ 5.85) dropped the
+phone after 4.3 to 4.7 s, 3 of 3; the Pi 3 B+ (5.82) kept the link, 1 of
+1; the Pi Zero 2 W (5.66) repeated the pairing attempt and the link ended
+after 26 s, 1 of 1. With bluetoothd started with `-P battery` the link
+stayed up on all three, 1 of 1 each; with `Client = false` on the laptop,
+1 of 1.
+
 ## Clients
 
 | Date | Client | OS | App build | Server | Result | Notes |
