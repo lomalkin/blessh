@@ -354,6 +354,22 @@ the released 0.3.1 as a client.
   session limit, link loss, reconnect); the GATT step did not run. Unit
   tests and the loopback test also passed built with AddressSanitizer.
 
+### blessh 0.3.2: release builds
+
+The packages, the installer and the Homebrew formula of the `blessh-v0.3.2`
+release, as published, on 2026-11-29 on the same machines.
+
+* `install.sh --server` from the release on the Pi Zero 2 W (Debian 12) and
+  the Linux laptop, over a build of the trunk: the package installed, the
+  status printed, the server running. The package installed with apt on the
+  other Pi Zero 2 W, the Pi 3 B+ and the Pi 5.
+* `brew upgrade` from the released 0.3.1 on a MacBook (macOS 27.2), and a
+  fresh `brew install` on the other (macOS 15.7): the running server
+  restarted itself with the new program and kept the Bluetooth permission.
+* One session from the laptop to each of the five servers; from the phone
+  to the Pi Zero 2 W, `sudo dmesg` and `seq 1 20000` complete, the server
+  at 0.1 % of a core.
+
 ## Clients
 
 | Date | Client | OS | App build | Server | Result | Notes |
