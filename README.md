@@ -5,7 +5,8 @@
 
 SSH over Bluetooth Low Energy: `blessh alice@my-pi` from a laptop, with no
 pairing, no network and no IP address to know. One program, `blessh`, is
-the client and the server, on Linux and macOS.
+the client and the server, on Linux and macOS. Website:
+[blessh.org](https://blessh.org).
 
 ![blessh lists the servers in range; a key press opens an SSH session on a Raspberry Pi](docs/demo/blessh.gif)
 
@@ -100,8 +101,10 @@ computers; blessh clients find it. Details:
 
 ```
 blessh                               # pick a server from a list, press its key
+blessh alice@                        # the same, logging in as alice
 blessh alice@my-pi                   # connect by the advertised name
-blessh -L 8080:localhost:80 my-pi    # any ssh option or command
+blessh alice@my-pi uptime            # run one command
+blessh -L 8080:localhost:80 alice@my-pi   # any ssh option: a web page of the board on localhost:8080
 blessh scan                          # servers in range, for scripts
 ```
 
@@ -113,9 +116,23 @@ fingerprint on the first connection. The user is chosen as ssh does
 
 ```
 Host my-pi
+    User alice
     ProxyCommand blessh proxy my-pi
     HostKeyAlias blessh-my-pi
 ```
+
+With that entry `my-pi` is a host like any other for `ssh`, `scp`, `sftp`,
+`rsync` and `ssh-copy-id`:
+
+```
+scp notes.txt my-pi:
+rsync -av --partial ./site/ my-pi:site/      # goes on after a break
+ssh-copy-id my-pi
+```
+
+Without an entry, `rsync -av --partial -e blessh ./site/ alice@my-pi:site/`
+works as well. BLE is slow, tens of KB/s at best: fine for a terminal and
+small files.
 
 More: [docs/client.md](docs/client.md).
 
