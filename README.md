@@ -108,6 +108,10 @@ blessh -L 8080:localhost:80 alice@my-pi   # any ssh option: a web page of the bo
 blessh scan                          # servers in range, for scripts
 ```
 
+A board whose Wi-Fi is down, brought back from a blessh session:
+
+![In a blessh session on a board whose Wi-Fi is down: a ping fails, nmcli brings the connection up, the ping answers](docs/demo/wifi.gif)
+
 `blessh` runs the system ssh, so every ssh feature works. The server's
 host key is pinned as `blessh-<name>` in `~/.ssh/known_hosts`: compare its
 fingerprint on the first connection. The user is chosen as ssh does
@@ -129,6 +133,8 @@ scp notes.txt my-pi:
 rsync -av --partial ./site/ my-pi:site/      # goes on after a break
 ssh-copy-id my-pi
 ```
+
+![scp copies a file to the board through blessh; blessh runs ls there to show it](docs/demo/copy.gif)
 
 Without an entry, `rsync -av --partial -e blessh ./site/ alice@my-pi:site/`
 works as well. BLE is slow, tens of KB/s at best: fine for a terminal and
