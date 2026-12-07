@@ -1,6 +1,6 @@
 [package]
 name = "blessh-core"
-description = "SSH over Bluetooth LE: protocol and session code shared by the server and the clients"
+description = "SSH over Bluetooth Low Energy: protocol and session code shared by the server and the clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
