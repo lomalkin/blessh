@@ -43,6 +43,22 @@ stopped.
 `BLESSH_PROXY_ARGS` passes options to the proxy, for example `--adapter
 hci1` or `--gatt`; `blessh proxy --help` lists them.
 
+## Lost links
+
+A session lives as long as its Bluetooth link. When the link goes away,
+the session ends on the server and what ran in it is stopped, as with ssh
+over a network. To keep a shell across that, run `tmux` (or `screen`) on
+the server:
+
+```
+blessh -t alice@my-pi tmux new -A -s main
+```
+
+This opens the tmux session `main`, or returns to it if it exists. After
+a lost link the same command brings back the shell, its screen and the
+programs that were running in it. Port forwards end with the session; the
+next one sets them up again.
+
 ## Choosing a server
 
 Without a server, on a terminal, `blessh` lists the servers in range as
