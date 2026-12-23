@@ -90,7 +90,8 @@ Scanning for blessh servers · 1-9 a-z connect · 0 q Esc quit
   macOS its identifier) instead, and its host key is pinned under that.
   The proxy goes straight to the device chosen (`blessh proxy --device`)
   and refuses it if its INFO names another server by then.
-* While macOS asks for the Bluetooth permission, a line says so.
+* While macOS asks for the Bluetooth permission, a line says so, and
+  another one when it is granted; the list then fills as usual.
 
 The list's own process keeps the terminal and runs ssh; a child `blessh
 scan --format tsv --timeout 0` scans, so on macOS ssh keeps the
@@ -175,9 +176,10 @@ The first use of Bluetooth makes macOS ask, on the Mac's screen, whether
 `blessh` may use it. The permission belongs to blessh itself, not to the
 terminal or to sshd: `blessh` runs itself again as its own "responsible
 process", so it also works when started over SSH or from scripts once
-granted, and the client and the server share it. Until it is granted,
-`blessh` reports "macOS has not decided whether this program may use
-Bluetooth". macOS keys the permission to the program's signature: a build
+granted, and the client and the server share it. While the question is
+open, `blessh` says that it waits for the answer, for up to two minutes,
+and says when Bluetooth is allowed; without an answer it reports "macOS
+has not decided whether this program may use Bluetooth". macOS keys the permission to the program's signature: a build
 signed ad hoc asks again after an upgrade.
 
 macOS shows no Bluetooth addresses: `blessh scan` lists CoreBluetooth's
