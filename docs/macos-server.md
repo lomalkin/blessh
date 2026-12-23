@@ -103,9 +103,8 @@ OpenSSH 10 on) and the PAM service
 (`sshd`) cannot be changed without replacing system files, and BSM audit
 is deprecated on macOS and off by default, so the port is what ties the
 two logs together. Other changes to the system's logging, such as
-`LogLevel VERBOSE` for BLE sessions, are in the backlog: for now the
-criterion is as little change to the system and as few settings as
-possible.
+`LogLevel VERBOSE` for BLE sessions, are not made: the criterion is as
+little change to the system and as few settings as possible.
 
 ## Why a localhost sshd job
 
@@ -225,7 +224,6 @@ With blessh 0.2.0 on the same Mac: BLE sessions from Linux clients
 through the job, `enable` run again without asking for sudo, the 0.1
 setup replaced, and a reinstall of the formula after which the server
 restarted itself once idle. Not checked yet: a reboot, Remote Login off.
-Runs with later versions are in [hardware.md](hardware.md).
 
 ### Why TCP
 

@@ -185,6 +185,25 @@ GATT stream) when a channel stalls, and remembers in `~/.cache/blessh/`
 which one worked for each server. Several sessions to one server share its
 BLE link; the last `blessh` to exit disconnects it.
 
+## Known limits
+
+* The list does not show a server this machine is connected to already,
+  nor one whose controller does not advertise while another client is
+  connected; `blessh <name>` still reaches the first.
+* On Linux the list and `blessh scan` show what bluetoothd knows. A
+  server it has not heard since its link dropped is missing until it
+  advertises again, and after an earlier connection the name shown may be
+  the server's Bluetooth device name instead of the one it advertises.
+* A server name that is also a `Host` in `~/.ssh/config` gets that
+  entry's settings over BLE too. With `ControlMaster auto` and a
+  `ControlPath` built from `%h`, `blessh <name>` may reuse the master of a
+  network connection to that host.
+* While another machine has a session to this machine's server, a
+  session from here to that machine's server fails on Linux; to a Mac it
+  works.
+* Typing can wait a few seconds while another session on the same link
+  uploads.
+
 ## Linux
 
 The client machine needs no settings for the L2CAP channel. The GATT
