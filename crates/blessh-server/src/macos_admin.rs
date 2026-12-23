@@ -101,6 +101,13 @@ fn enable() -> Result<(), String> {
             brew.display()
         ));
     }
+    if !logged_in() {
+        return Err(
+            "this user is not logged in on the Mac; log in on its screen first: macOS \
+             gives Bluetooth to logged-in users only"
+                .into(),
+        );
+    }
     check_bluetooth()?;
     remove_old_agent();
     if Path::new(OLD_CLIENT).exists() {
@@ -162,31 +169,37 @@ fn disable() -> Result<(), String> {
 
 fn status() -> i32 {
     use crate::report::{check, info, Level};
-    match corebluetooth::permission() {
-        Permission::Allowed => check("Bluetooth", "allowed", Level::Ok, ""),
-        Permission::Undecided => check(
-            "Bluetooth",
-            "not decided yet",
-            Level::Note,
-            "blessh server enable asks",
-        ),
-        Permission::Denied => check(
-            "Bluetooth",
-            "denied",
-            Level::Fail,
-            "System Settings, Privacy & Security, Bluetooth",
-        ),
-    }
     let running = service_pid();
-    match running {
-        Some(Some(pid)) => check("Server", &format!("running (pid {pid})"), Level::Ok, ""),
-        Some(None) => check(
-            "Server",
-            "started, not running",
-            Level::Fail,
-            &format!("brew services info {FORMULA}"),
-        ),
-        None => check("Server", "off", Level::Note, "blessh server enable"),
+    if logged_in() {
+        match corebluetooth::permission() {
+            Permission::Allowed => check("Bluetooth", "allowed", Level::Ok, ""),
+            Permission::Undecided => check(
+                "Bluetooth",
+                "not decided yet",
+                Level::Note,
+                "blessh server enable asks",
+            ),
+            Permission::Denied => check(
+                "Bluetooth",
+                "denied",
+                Level::Fail,
+                "System Settings, Privacy & Security, Bluetooth",
+            ),
+        }
+        match running {
+            Some(Some(pid)) => check("Server", &format!("running (pid {pid})"), Level::Ok, ""),
+            Some(None) => check(
+                "Server",
+                "started, not running",
+                Level::Fail,
+                &format!("brew services info {FORMULA}"),
+            ),
+            None => check("Server", "off", Level::Note, "blessh server enable"),
+        }
+    } else {
+        for line in logged_out_checks(starts_at_login()) {
+            println!("{line}");
+        }
     }
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
     if sshd {
@@ -280,6 +293,53 @@ fn check_bluetooth() -> Result<(), String> {
             }
         }
     }
+}
+
+/// Whether this user is logged in on the Mac: macOS gives Bluetooth to
+/// logged-in users only, and the server is a service of that session.
+/// Without it the permission reads as denied and the service as not
+/// loaded, whatever their real state.
+fn logged_in() -> bool {
+    run_quiet(Command::new("launchctl").args(["print", &format!("gui/{}", uid())]))
+}
+
+/// Whether the Homebrew service is set up to start at the user's login.
+fn starts_at_login() -> bool {
+    std::env::var_os("HOME").is_some_and(|home| {
+        SERVICE_LABELS.iter().any(|label| {
+            Path::new(&home)
+                .join(format!("Library/LaunchAgents/{label}.plist"))
+                .exists()
+        })
+    })
+}
+
+/// The Bluetooth and Server lines of status while the user is logged out.
+fn logged_out_checks(starts_at_login: bool) -> [String; 2] {
+    use crate::report::{check_line, Level};
+    [
+        check_line(
+            "Bluetooth",
+            "no login session",
+            Level::Note,
+            "macOS gives it to logged-in users only",
+        ),
+        if starts_at_login {
+            check_line(
+                "Server",
+                "stopped",
+                Level::Fail,
+                "nobody is logged in; it starts at this user's login",
+            )
+        } else {
+            check_line(
+                "Server",
+                "off",
+                Level::Note,
+                "log in on the Mac, then blessh server enable",
+            )
+        },
+    ]
 }
 
 fn run_quiet(c: &mut Command) -> bool {
@@ -411,5 +471,20 @@ fn sudo_script(script: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("the step with sudo failed".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_of_a_logged_out_user_names_the_login() {
+        let [bluetooth, server] = logged_out_checks(true);
+        assert!(bluetooth.contains("no login session"));
+        assert!(!bluetooth.contains("FAIL"));
+        assert!(server.contains("stopped") && server.contains("FAIL"));
+        let [_, server] = logged_out_checks(false);
+        assert!(server.contains("off") && server.contains("NOTE"));
     }
 }
