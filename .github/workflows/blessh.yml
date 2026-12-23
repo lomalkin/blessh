@@ -15,6 +15,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
+# The token of every job can only read the repository; the release job
+# asks for more. Actions of others are pinned to a commit, with the version
+# it had as a comment: a tag can be moved to other code, a commit cannot.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # The commit blessh --version names: of a pull request its head, not the
@@ -31,7 +37,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
             openssh-client openssh-server systemd python3
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install Rust
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
@@ -53,8 +59,8 @@ jobs:
   deps:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny
       - name: cargo deny
@@ -67,10 +73,10 @@ jobs:
   fuzz-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install Rust nightly
         run: rustup toolchain install nightly --profile minimal
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-fuzz
       - name: Fuzz each target for 30 s
@@ -84,7 +90,7 @@ jobs:
             cargo +nightly fuzz run --target x86_64-unknown-linux-gnu --fuzz-dir tests/fuzz \
                 "$t" "tests/fuzz/corpus/$t" $seeds -- -max_total_time=30
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: fuzz-artifacts
@@ -107,7 +113,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates curl git ${{ matrix.gcc }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install Rust
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --target ${{ matrix.target }}
@@ -125,7 +131,7 @@ jobs:
           for f in target/${{ matrix.target }}/debian/*.deb; do
             dpkg-deb -f "$f" Package Version Architecture
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: blessh-${{ matrix.target }}
           path: target/${{ matrix.target }}/debian/*.deb
@@ -141,8 +147,8 @@ jobs:
         image: ['debian:bookworm', 'debian:trixie']
     container: ${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: blessh-x86_64-unknown-linux-gnu
           path: dist
@@ -163,7 +169,7 @@ jobs:
     env:
       HAS_SIGN_KEY: ${{ secrets.BLESSH_SIGN_P12 != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Unit tests
@@ -203,7 +209,7 @@ jobs:
           mkdir -p dist/homebrew
           packaging/homebrew/render.sh blessh dist/*.tar.gz > dist/homebrew/blessh.rb
           cat dist/homebrew/blessh.rb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: blessh-macos
           path: |
@@ -225,10 +231,10 @@ jobs:
       TAP: lomalkin/homebrew-tap
       HAS_TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: blessh-*
           merge-multiple: true
