@@ -49,12 +49,12 @@ suggests = "openssh-server"
 section = "net"
 priority = "optional"
 maintainer-scripts = "../../packaging/linux/debian/"
-conf-files = ["/etc/blessh/sshd_config", "/etc/default/blessh"]
+conf-files = ["/etc/blessh/sshd_config"]
 assets = [
     ["target/release/blessh", "usr/bin/", "755"],
     ["../../packaging/linux/eatt-off", "usr/lib/blessh/", "755"],
     ["../../packaging/linux/sshd_config", "etc/blessh/sshd_config", "644"],
-    ["../../packaging/linux/default", "etc/default/blessh", "644"],
+    ["../../packaging/linux/default", "usr/share/blessh/default", "644"],
     ["../../packaging/linux/systemd/blessh-server.service", "usr/lib/systemd/system/", "644"],
     ["../../packaging/linux/systemd/blessh-session.socket", "usr/lib/systemd/system/", "644"],
     ["../../packaging/linux/systemd/blessh-session@.service", "usr/lib/systemd/system/", "644"],

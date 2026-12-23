@@ -107,9 +107,34 @@ check "setting above the Include applies to BLE" $?
 check "... and not to the network SSH server" $?
 rm /etc/ssh/sshd_config.d/00-test.conf
 
+# The settings file: made at the first installation, the administrator's
+# from then on. Variables, and flags in BLESSH_ARGS, which win.
+cmp -s /etc/default/blessh /usr/share/blessh/default && grep -q '^BLESSH_NAME=$' /etc/default/blessh
+check "first installation makes the settings file" $?
+! dpkg-query -W -f '${Conffiles}' blessh | grep -q /etc/default/blessh
+check "... which is not a conffile: no upgrade asks about it" $?
+blessh server status 2>&1 | grep -q '^  Settings  *4 sessions, L2CAP on, not discoverable$'
+check "status shows the settings that apply" $?
+sed -i 's/^BLESSH_NAME=$/BLESSH_NAME=from-var/; s/^BLESSH_MAX_SESSIONS=4$/BLESSH_MAX_SESSIONS=2/' /etc/default/blessh
+blessh server status 2>&1 | grep -q '^  Name  *from-var (BLESSH_NAME)$' &&
+    blessh server status 2>&1 | grep -q '^  Settings  *2 sessions (BLESSH_MAX_SESSIONS), L2CAP on, not discoverable$'
+check "status: a variable, and where the value comes from" $?
+[ "$(BLESSH_NAME=from-var blessh server run --print-name)" = from-var ] &&
+    [ "$(BLESSH_NAME=from-var blessh server run --name from-flag --print-name)" = from-flag ]
+check "the server takes a variable, and a flag before it" $?
 echo 'BLESSH_ARGS="--discoverable"' >> /etc/default/blessh
 blessh server status 2>&1 | grep -q '^  Visible  *also in device lists  *OK$'
 check "status: --discoverable shows it in device lists" $?
+echo 'BLESSH_MAX_SESSIONS=many' >> /etc/default/blessh
+blessh server status 2>&1 | grep -q '^  Settings  *not valid  *FAIL  BLESSH_MAX_SESSIONS=many'
+check "status says which setting is not valid" $?
+BLESSH_MAX_SESSIONS=many blessh server run --print-name > "$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && grep -q 'BLESSH_MAX_SESSIONS=many' "$T/out"
+check "... and the server does not start with it" $?
+sed -i '/^BLESSH_MAX_SESSIONS=many$/d' /etc/default/blessh
+echo 'BLESSH_ADAPTOR=hci1' >> /etc/default/blessh
+blessh server status 2>&1 | grep -q '^  Settings  *unknown name  *NOTE  BLESSH_ADAPTOR in'
+check "status notes a name that is not a setting" $?
 
 # EATT: off on BlueZ < 5.67 through the kernel's ECRED switch (a stand-in
 # file here), untouched on later BlueZ or with an explicit Channels setting.
@@ -155,6 +180,9 @@ check "client subcommands" $?
 sh "$T/install.sh" --server > "$T/out" 2>&1
 grep -q 'turning the server on' "$T/out" && [ -e /etc/systemd/system/multi-user.target.wants/blessh-server.service ]
 check "installer --server reinstalls and enables the server" $?
+grep -q '^BLESSH_NAME=from-var$' /etc/default/blessh && grep -q '^BLESSH_ADAPTOR=hci1$' /etc/default/blessh &&
+    ! ls /etc/default | grep -q 'blessh\.dpkg'
+check "a reinstall leaves the settings file as the administrator has it" $?
 
 apt-get purge -y blessh > "$T/purge.log" 2>&1 || { cat "$T/purge.log"; exit 1; }
 [ ! -e /etc/blessh ] && [ ! -e /etc/default/blessh ] && [ ! -e /usr/bin/blessh ]

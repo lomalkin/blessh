@@ -21,8 +21,9 @@ blessh server enable
 The package installs the program, the systemd units (off), the `_blessh`
 user (allowed only the BlueZ calls the daemon needs, through a D-Bus
 policy; created on every machine, like other packages' system users),
-`/etc/blessh/sshd_config` and `/etc/default/blessh`. A first installation
-prints how to connect and how to turn the server on.
+`/etc/blessh/sshd_config` and, at the first installation, the settings
+file `/etc/default/blessh`. A first installation prints how to connect
+and how to turn the server on.
 
 The server needs OpenSSH's server, which the package only suggests, so
 that a machine used as a client does not get one: `sudo apt install
@@ -49,19 +50,30 @@ sessions, and print its status.
 
 ## Server settings
 
-Settings go into `/etc/default/blessh` as `BLESSH_ARGS`, then `sudo
+Settings are variables in `/etc/default/blessh`; after a change, `sudo
 systemctl restart blessh-server`:
 
-| Option | Meaning |
+| Variable | Meaning |
 |---|---|
-| `--name NAME` | advertised name; default: the static host name from `/etc/hostname`, which neither DHCP nor avahi's renames on mDNS conflicts change |
-| `--adapter hci1` | Bluetooth adapter; default: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot |
-| `--max-sessions N` | sessions at a time over all transports (default 4; `MaxConnections` in `blessh-session.socket` must allow as many) |
-| `--no-l2cap` | serve the GATT stream only |
-| `--discoverable` | also show the server in the Bluetooth device lists of phones and computers (see below) |
+| `BLESSH_NAME` | advertised name; empty: the static host name from `/etc/hostname`, which neither DHCP nor avahi's renames on mDNS conflicts change |
+| `BLESSH_ADAPTER` | Bluetooth adapter, for example `hci1`; empty: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot |
+| `BLESSH_MAX_SESSIONS` | sessions at a time over all transports (4; `MaxConnections` in `blessh-session.socket` must allow as many) |
+| `BLESSH_L2CAP` | `no` serves the GATT stream only |
+| `BLESSH_DISCOVERABLE` | `yes` also shows the server in the Bluetooth device lists of phones and computers (see below) |
+| `BLESSH_ARGS` | other options of `blessh server run --help`, as on a command line |
 
-`blessh server run --help` lists them all; `blessh server status` shows
-the result.
+Each of the first five is also an option of the server (`--name`,
+`--adapter`, `--max-sessions`, `--no-l2cap`, `--discoverable`). An option
+in `BLESSH_ARGS` wins over its variable; a file from 0.3.3 or earlier,
+which has only `BLESSH_ARGS`, works as before.
+
+`blessh server status` shows the settings that apply and where each
+comes from, says which one is not valid, and notes a file that was
+changed after the server started.
+
+The package makes the file at the first installation and does not touch
+it again, so an upgrade never asks about it. The variables of the
+installed version, with their defaults, are in `/usr/share/blessh/default`.
 
 ## Visibility
 
@@ -71,7 +83,7 @@ only start a pairing, which blessh does not use. blessh clients (`blessh`,
 ConnectBot blessh) scan for the blessh service and find it all the same
 ([protocol.md](protocol.md#discovery)). This hides nothing: the
 advertisement and its name are public, and any BLE scanner app shows
-them. `--discoverable` puts the flags back.
+them. `BLESSH_DISCOVERABLE=yes` puts the flags back.
 
 ## SSH settings
 

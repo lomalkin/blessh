@@ -36,7 +36,7 @@ use bluer::{
     Adapter, AdapterEvent, AdapterProperty, Address, AddressType, DeviceEvent, DeviceProperty,
     SessionEvent,
 };
-use clap::Parser;
+use clap::{parser::ValueSource, CommandFactory, FromArgMatches, Parser};
 use futures::{FutureExt, StreamExt};
 use log::{debug, error, info, warn};
 use tokio::{
@@ -46,6 +46,11 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
+
+use crate::settings;
+
+/// Sessions at a time unless set otherwise.
+const MAX_SESSIONS: usize = 4;
 
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: BlueZ GATT server")]
@@ -78,7 +83,7 @@ struct Args {
     host_key: PathBuf,
     /// Most sessions at a time over all transports (the session socket's
     /// MaxConnections should allow as many).
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = MAX_SESSIONS)]
     max_sessions: usize,
     /// Do not offer an L2CAP channel: clients use the GATT stream only.
     #[arg(long)]
@@ -287,9 +292,145 @@ impl Pending {
     }
 }
 
+impl Args {
+    /// Takes the settings of the variables where the command line has no
+    /// flag for them.
+    fn apply(&mut self, vars: &settings::Vars, matches: &clap::ArgMatches) {
+        let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+        if !given("name") && vars.name.is_some() {
+            self.name.clone_from(&vars.name);
+        }
+        if !given("adapter") && vars.adapter.is_some() {
+            self.adapter.clone_from(&vars.adapter);
+        }
+        if !given("max_sessions") {
+            if let Some(n) = vars.max_sessions {
+                self.max_sessions = n;
+            }
+        }
+        // The two switches have a flag for one direction only, which
+        // wins: `--no-l2cap` and `--discoverable`.
+        if vars.l2cap == Some(false) {
+            self.no_l2cap = true;
+        }
+        if vars.discoverable == Some(true) {
+            self.discoverable = true;
+        }
+    }
+}
+
+/// Where a setting of the server comes from, for `blessh server status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Default,
+    /// A flag in `BLESSH_ARGS`.
+    Flag(&'static str),
+    /// A variable of the settings file.
+    Var(&'static str),
+}
+
+/// The settings a server started with this settings file gets.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Effective {
+    pub name: Option<String>,
+    pub name_from: Source,
+    pub adapter: Option<String>,
+    pub adapter_from: Source,
+    pub max_sessions: usize,
+    pub max_sessions_from: Source,
+    pub l2cap: bool,
+    pub l2cap_from: Source,
+    pub discoverable: bool,
+    pub discoverable_from: Source,
+    /// Names in the file that look like settings and are none.
+    pub unknown: Vec<String>,
+}
+
+/// Reads a settings file as the service does: the flags of `BLESSH_ARGS`,
+/// then the variables. An error says what is wrong with the file.
+pub(crate) fn effective(file: &str) -> Result<Effective, String> {
+    let pairs = settings::parse_file(file);
+    // systemd splits $BLESSH_ARGS at white space, without quoting.
+    let flags = settings::lookup(&pairs, settings::ARGS).unwrap_or_default();
+    let matches = Args::command()
+        .try_get_matches_from(std::iter::once("blessh server run").chain(flags.split_whitespace()))
+        .map_err(|e| {
+            let text = e.to_string();
+            let first = text.lines().next().unwrap_or_default();
+            format!(
+                "{}: {}",
+                settings::ARGS,
+                first.strip_prefix("error: ").unwrap_or(first)
+            )
+        })?;
+    let mut args = Args::from_arg_matches(&matches).map_err(|e| e.to_string())?;
+    let vars = settings::vars(|k| settings::lookup(&pairs, k))?;
+    let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    let from = |id: &str, flag: &'static str, var: &'static str, in_vars: bool| {
+        if given(id) {
+            Source::Flag(flag)
+        } else if in_vars {
+            Source::Var(var)
+        } else {
+            Source::Default
+        }
+    };
+    let name_from = from("name", "--name", settings::NAME, vars.name.is_some());
+    let adapter_from = from(
+        "adapter",
+        "--adapter",
+        settings::ADAPTER,
+        vars.adapter.is_some(),
+    );
+    // The settings file names the default; that is not a setting made.
+    let max_sessions_from = from(
+        "max_sessions",
+        "--max-sessions",
+        settings::MAX_SESSIONS,
+        vars.max_sessions.is_some_and(|n| n != MAX_SESSIONS),
+    );
+    let l2cap_from = from(
+        "no_l2cap",
+        "--no-l2cap",
+        settings::L2CAP,
+        vars.l2cap == Some(false),
+    );
+    let discoverable_from = from(
+        "discoverable",
+        "--discoverable",
+        settings::DISCOVERABLE,
+        vars.discoverable == Some(true),
+    );
+    args.apply(&vars, &matches);
+    Ok(Effective {
+        name: args.name,
+        name_from,
+        adapter: args.adapter,
+        adapter_from,
+        max_sessions: args.max_sessions,
+        max_sessions_from,
+        l2cap: !args.no_l2cap,
+        l2cap_from,
+        discoverable: args.discoverable,
+        discoverable_from,
+        unknown: settings::unknown(&pairs),
+    })
+}
+
 pub fn main(argv: Vec<String>) -> i32 {
     logging::init("info");
-    let args = Args::parse_from(argv);
+    let matches = Args::command().get_matches_from(argv);
+    let mut args = match Args::from_arg_matches(&matches) {
+        Ok(a) => a,
+        Err(e) => e.exit(),
+    };
+    match settings::vars(|k| std::env::var(k).ok()) {
+        Ok(vars) => args.apply(&vars, &matches),
+        Err(e) => {
+            error!("{e} (a setting from the environment, see /etc/default/blessh)");
+            return 2;
+        }
+    }
     let name = match server_name(args.name.as_deref()) {
         Ok(n) => n,
         Err(e) => {
@@ -1302,4 +1443,112 @@ async fn run_l2cap_session(
         started.elapsed().as_secs()
     );
     drop(counted);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_file_defaults() {
+        let e = effective("BLESSH_NAME=\nBLESSH_ARGS=\"\"\n").unwrap();
+        assert_eq!(e.name, None);
+        assert_eq!(e.adapter, None);
+        assert_eq!((e.max_sessions, e.max_sessions_from), (4, Source::Default));
+        assert_eq!((e.l2cap, e.l2cap_from), (true, Source::Default));
+        assert_eq!(
+            (e.discoverable, e.discoverable_from),
+            (false, Source::Default)
+        );
+        assert!(e.unknown.is_empty());
+        assert_eq!(effective("").unwrap().max_sessions, 4);
+    }
+
+    #[test]
+    fn the_file_of_the_package_sets_nothing() {
+        let e = effective(include_str!("../../../packaging/linux/default")).unwrap();
+        assert_eq!(
+            e,
+            Effective {
+                name: None,
+                name_from: Source::Default,
+                adapter: None,
+                adapter_from: Source::Default,
+                max_sessions: MAX_SESSIONS,
+                max_sessions_from: Source::Default,
+                l2cap: true,
+                l2cap_from: Source::Default,
+                discoverable: false,
+                discoverable_from: Source::Default,
+                unknown: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn settings_file_variables() {
+        let e = effective(
+            "BLESSH_NAME=my-pi\nBLESSH_ADAPTER=hci1\nBLESSH_MAX_SESSIONS=8\n\
+             BLESSH_L2CAP=no\nBLESSH_DISCOVERABLE=yes\n",
+        )
+        .unwrap();
+        assert_eq!(e.name.as_deref(), Some("my-pi"));
+        assert_eq!(e.name_from, Source::Var("BLESSH_NAME"));
+        assert_eq!(e.adapter.as_deref(), Some("hci1"));
+        assert_eq!(
+            (e.max_sessions, e.max_sessions_from),
+            (8, Source::Var("BLESSH_MAX_SESSIONS"))
+        );
+        assert_eq!(
+            (e.l2cap, e.l2cap_from),
+            (false, Source::Var("BLESSH_L2CAP"))
+        );
+        assert_eq!(
+            (e.discoverable, e.discoverable_from),
+            (true, Source::Var("BLESSH_DISCOVERABLE"))
+        );
+    }
+
+    #[test]
+    fn a_flag_wins_over_a_variable() {
+        let e = effective(
+            "BLESSH_NAME=from-var\nBLESSH_MAX_SESSIONS=8\nBLESSH_L2CAP=yes\nBLESSH_DISCOVERABLE=no\n\
+             BLESSH_ARGS=\"--name from-flag --max-sessions 2 --no-l2cap --discoverable\"\n",
+        )
+        .unwrap();
+        assert_eq!(e.name.as_deref(), Some("from-flag"));
+        assert_eq!(e.name_from, Source::Flag("--name"));
+        assert_eq!(
+            (e.max_sessions, e.max_sessions_from),
+            (2, Source::Flag("--max-sessions"))
+        );
+        assert_eq!((e.l2cap, e.l2cap_from), (false, Source::Flag("--no-l2cap")));
+        assert_eq!(
+            (e.discoverable, e.discoverable_from),
+            (true, Source::Flag("--discoverable"))
+        );
+    }
+
+    #[test]
+    fn the_old_file_still_works() {
+        // What the package shipped up to 0.3.3, as an administrator set it.
+        let e =
+            effective("# Extra arguments\nBLESSH_ARGS=\"--name my-pi --adapter hci1\"\n").unwrap();
+        assert_eq!(e.name.as_deref(), Some("my-pi"));
+        assert_eq!(e.adapter.as_deref(), Some("hci1"));
+        assert_eq!(e.adapter_from, Source::Flag("--adapter"));
+    }
+
+    #[test]
+    fn a_wrong_settings_file_says_what_is_wrong() {
+        let e = effective("BLESSH_ARGS=\"--nmae my-pi\"\n").unwrap_err();
+        assert!(
+            e.starts_with("BLESSH_ARGS: ") && e.contains("--nmae"),
+            "{e}"
+        );
+        let e = effective("BLESSH_MAX_SESSIONS=four\n").unwrap_err();
+        assert!(e.contains("BLESSH_MAX_SESSIONS=four"), "{e}");
+        let e = effective("BLESSH_ADAPTOR=hci1\n").unwrap();
+        assert_eq!(e.unknown, vec!["BLESSH_ADAPTOR".to_owned()]);
+    }
 }
