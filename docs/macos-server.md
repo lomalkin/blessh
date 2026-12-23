@@ -15,7 +15,10 @@ blessh server disable    # stops it and removes the sshd job (sudo)
 
 Run these as the user whose session serves Bluetooth, without sudo:
 macOS grants Bluetooth to logged-in users only, so the server runs in that
-user's session and is reachable only while the user is logged in. The
+user's session and is reachable only while the user is logged in. A
+locked screen does not end the session; a logout does: macOS stops the
+server, `blessh server status` then says that nobody is logged in, and
+the server starts again at the next login. The
 server uses the L2CAP channel only (the GATT stream is not available on
 macOS yet; INFO says `gatt=0`, see [protocol.md](protocol.md#gatt-service)),
 so it needs clients with L2CAP: Linux, macOS, Android 10 and
