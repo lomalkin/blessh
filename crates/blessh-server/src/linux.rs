@@ -477,31 +477,6 @@ pub(crate) fn server_name(given: Option<&str>) -> Result<String, String> {
         .ok_or_else(|| "no host name to advertise; set one with --name".into())
 }
 
-/// Why an adapter is off, with the command that fixes it.
-fn power_hint(adapter: &str) -> String {
-    let rfkill = std::fs::read_dir(format!("/sys/class/bluetooth/{adapter}"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find(|e| e.file_name().to_string_lossy().starts_with("rfkill"))
-        .map(|e| e.path());
-    let flag = |name: &str| {
-        rfkill
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p.join(name)).ok())
-            .is_some_and(|v| v.trim() == "1")
-    };
-    if flag("hard") {
-        "it is blocked by a hardware switch or the firmware (rfkill hard block)".into()
-    } else if flag("soft") {
-        "it is blocked by rfkill; unblock it with `sudo rfkill unblock bluetooth` \
-         (on a desktop, its Bluetooth settings may block it again at login)"
-            .into()
-    } else {
-        "switch it on with `bluetoothctl power on`".into()
-    }
-}
-
 async fn wait_adapter(session: &bluer::Session, name: Option<&str>) -> bluer::Result<Adapter> {
     let mut warned = false;
     loop {
@@ -532,7 +507,7 @@ async fn wait_adapter(session: &bluer::Session, name: Option<&str>) -> bluer::Re
 async fn wait_powered(adapter: &Adapter) -> bluer::Result<()> {
     let mut last_hint = None;
     while !adapter.is_powered().await? {
-        let hint = power_hint(adapter.name());
+        let hint = blessh_ble::bluez::power_hint(adapter.name());
         if last_hint.as_ref() != Some(&hint) {
             warn!("Bluetooth adapter {} is off: {hint}", adapter.name());
             last_hint = Some(hint);

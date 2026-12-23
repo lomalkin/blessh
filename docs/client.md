@@ -40,8 +40,14 @@ A megabyte takes from half a minute to a few minutes, depending on
 the two controllers; `rsync --partial` goes on where a broken transfer
 stopped.
 
-`BLESSH_PROXY_ARGS` passes options to the proxy, for example `--adapter
-hci1` or `--gatt`; `blessh proxy --help` lists them.
+On Linux `BLESSH_ADAPTER` names the Bluetooth adapter to use, for example
+`BLESSH_ADAPTER=hci1 blessh`: for the list, for `blessh scan` and for the
+connection alike. Without it blessh takes `hci0`, or the first adapter by
+name when there is no `hci0`. An adapter that is off is not replaced by
+another: blessh says why it is off and names the others.
+
+`BLESSH_PROXY_ARGS` passes options to the proxy, for example `--gatt`;
+`blessh proxy --help` lists them.
 
 ## Lost links
 

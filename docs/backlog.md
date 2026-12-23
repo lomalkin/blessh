@@ -129,8 +129,6 @@ rework (2026-10).
     name>` asks for it again) and duplicate names are judged by it. The
     name in the advertisement's service data would fix it (see "Server
     and protocol").
-  * The list's scan takes the default adapter; a `BLESSH_ADAPTER` for the
-    scan and the proxy alike would choose another.
   * Marks for servers whose host key is known, or that were used
     recently: a small command or option, not in the list itself.
 * A server name that is also a `Host` in `~/.ssh/config` gets that
