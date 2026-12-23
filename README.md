@@ -1,4 +1,4 @@
-# blessh
+# blessh - SSH over Bluetooth Low Energy
 
 [![CI](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml/badge.svg)](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml)
 [![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](LICENSE)
