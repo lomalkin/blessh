@@ -128,17 +128,18 @@ const SSH_OPTIONS_WITH_VALUE: &[char] = &[
     'S', 'W', 'w',
 ];
 
-/// Index of the destination (`[user@]host`) in ssh's arguments, skipping
-/// options and their values.
-pub fn destination_index(args: &[String]) -> Option<usize> {
+/// Where ssh's options end and where the destination (`[user@]host`) is,
+/// skipping options and their values. The two differ when `--` ends the
+/// options: options added by blessh have to go before it.
+fn destination(args: &[String]) -> Option<(usize, usize)> {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
         if a == "--" {
-            return (i + 1 < args.len()).then_some(i + 1);
+            return (i + 1 < args.len()).then_some((i, i + 1));
         }
         let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else {
-            return Some(i);
+            return Some((i, i));
         };
         let mut chars = flags.chars();
         while let Some(c) = chars.next() {
@@ -153,6 +154,21 @@ pub fn destination_index(args: &[String]) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// Index of the destination in ssh's arguments.
+pub fn destination_index(args: &[String]) -> Option<usize> {
+    destination(args).map(|(_, d)| d)
+}
+
+/// ssh's arguments with blessh's own options `own` added after the user's
+/// options, before `--` if the user ended them with it.
+fn ssh_arguments(args: &[String], own: Vec<String>) -> Option<Vec<String>> {
+    let (end, _) = destination(args)?;
+    let mut out = args[..end].to_vec();
+    out.extend(own);
+    out.extend_from_slice(&args[end..]);
+    Some(out)
 }
 
 /// The server to connect to, from ssh's destination: `[user@]host`, also
@@ -266,18 +282,18 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
             None => shell_quote(&target),
         }
     );
-    let mut cmd = Command::new("ssh");
-    cmd.args(&args[..dest]);
-    cmd.arg("-o").arg(format!("ProxyCommand={proxy}"));
+    let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
     if !sets_option(args, "HostKeyAlias") {
-        cmd.arg("-o")
-            .arg(format!("HostKeyAlias={}", host_key_alias(&target)));
+        own.push("-o".into());
+        own.push(format!("HostKeyAlias={}", host_key_alias(&target)));
     }
     // BLE is slow: compress unless told otherwise.
     if !sets_option(args, "Compression") {
-        cmd.arg("-o").arg("Compression=yes");
+        own.push("-o".into());
+        own.push("Compression=yes".into());
     }
-    cmd.args(&args[dest..]);
+    let mut cmd = Command::new("ssh");
+    cmd.args(ssh_arguments(args, own).unwrap_or_else(|| args.to_vec()));
     cmd.exec()
 }
 
@@ -307,6 +323,28 @@ mod tests {
         assert_eq!(destination_index(&v(&["--", "-weird"])), Some(1));
         assert_eq!(destination_index(&v(&["-v"])), None);
         assert_eq!(destination_index(&v(&[])), None);
+    }
+
+    #[test]
+    fn own_options_go_before_the_destination_and_before_a_double_dash() {
+        let own = || v(&["-o", "X=1"]);
+        assert_eq!(
+            ssh_arguments(&v(&["-p", "22", "pi", "ls"]), own()),
+            Some(v(&["-p", "22", "-o", "X=1", "pi", "ls"]))
+        );
+        // What `scp -S blessh` and `sftp -S blessh` run.
+        assert_eq!(
+            ssh_arguments(&v(&["-x", "-l", "alice", "-s", "--", "pi", "sftp"]), own()),
+            Some(v(&[
+                "-x", "-l", "alice", "-s", "-o", "X=1", "--", "pi", "sftp"
+            ]))
+        );
+        // `--` as the value of an option does not end the options.
+        assert_eq!(
+            ssh_arguments(&v(&["-l", "--", "pi"]), own()),
+            Some(v(&["-l", "--", "-o", "X=1", "pi"]))
+        );
+        assert_eq!(ssh_arguments(&v(&["-v"]), own()), None);
     }
 
     #[test]

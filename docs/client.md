@@ -33,10 +33,10 @@ Host my-pi
 ```
 
 With that entry the server is a host like any other for `scp`, `sftp`,
-`rsync` and `ssh-copy-id` (`scp notes.txt my-pi:`). Without it, give them
-the two options (`scp -o ProxyCommand="blessh proxy my-pi" -o
-HostKeyAlias=blessh-my-pi notes.txt alice@my-pi:`), or use `rsync -e
-blessh`. A megabyte takes from half a minute to a few minutes, depending on
+`rsync` and `ssh-copy-id` (`scp notes.txt my-pi:`). Without it, name
+`blessh` as their ssh program: `scp -S blessh notes.txt alice@my-pi:`,
+`sftp -S blessh alice@my-pi`, `rsync -e blessh notes.txt alice@my-pi:`.
+A megabyte takes from half a minute to a few minutes, depending on
 the two controllers; `rsync --partial` goes on where a broken transfer
 stopped.
 
