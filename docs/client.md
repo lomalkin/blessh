@@ -59,6 +59,26 @@ a lost link the same command brings back the shell, its screen and the
 programs that were running in it. Port forwards end with the session; the
 next one sets them up again.
 
+## Ports and proxies
+
+ssh's forwarding works through blessh as it does over a network, at
+BLE's speed: tens of KB/s at best.
+
+* `blessh -L 8080:localhost:80 alice@my-pi`: a web page of the board on
+  the client's `localhost:8080`.
+* `blessh -R 1080 alice@my-pi`: the internet for a board that has no
+  network. While the session is open, programs on the board go out
+  through the client by the SOCKS proxy `localhost:1080`: `curl
+  --socks5-hostname localhost:1080 -O https://example.com/firmware.bin`.
+* `blessh -D 1080 alice@my-pi`: the other way round. The client reaches
+  the board's network by the SOCKS proxy on its own `localhost:1080`,
+  for example the page of a router that only the board can see: a
+  browser set to that proxy, or `curl --socks5-hostname localhost:1080
+  http://192.168.1.1/`.
+* `ssh -J my-pi admin@192.168.1.1`: a login, through the board, on a
+  machine of the board's network that has no Bluetooth. It needs the
+  `ssh_config` entry for `my-pi` above.
+
 ## Choosing a server
 
 Without a server, on a terminal, `blessh` lists the servers in range as

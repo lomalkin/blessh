@@ -1,12 +1,13 @@
-# blessh
+# blessh - SSH over Bluetooth Low Energy
 
 [![CI](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml/badge.svg)](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml)
 [![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](LICENSE)
 
-SSH over Bluetooth Low Energy: `blessh alice@my-pi` from a laptop, with no
-pairing, no network and no IP address to know. One program, `blessh`, is
-the client and the server, on Linux and macOS. Website:
-[blessh.org](https://blessh.org).
+`blessh alice@my-pi` opens an SSH session on a device nearby: no network,
+no IP address, no pairing. It is a second way into a headless board: set
+up Wi-Fi on a Raspberry Pi or fix a broken network without a serial cable
+or a monitor. One program, `blessh`, is the client and the server, on
+Linux and macOS. Website: [blessh.org](https://blessh.org).
 
 ![blessh lists the servers in range; a key press opens an SSH session on a Raspberry Pi](docs/demo/blessh.gif)
 
@@ -139,6 +140,18 @@ ssh-copy-id my-pi
 Without an entry, `rsync -av --partial -e blessh ./site/ alice@my-pi:site/`
 works as well. BLE is slow, tens of KB/s at best: fine for a terminal and
 small files.
+
+A board without a network can go out through the machine blessh runs on:
+`-R` gives the board a SOCKS proxy that leads there.
+
+```
+blessh -R 1080 alice@my-pi
+# then, in that session on the board:
+curl --socks5-hostname localhost:1080 -O https://example.com/firmware.bin
+```
+
+More of this kind, the board's network from the client (`-D`) and a jump
+through the board (`ssh -J`): [docs/client.md](docs/client.md#ports-and-proxies).
 
 More: [docs/client.md](docs/client.md).
 
