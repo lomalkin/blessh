@@ -17,6 +17,12 @@ help() {
 }
 
 if [ "$1" = configure ]; then
+    # The settings file is the administrator's: made once, never replaced,
+    # so no upgrade asks about it. Up to 0.3.3 it was a conffile; a file
+    # from then stays as it is.
+    if [ ! -e /etc/default/blessh ]; then
+        install -m 644 /usr/share/blessh/default /etc/default/blessh
+    fi
     systemd-sysusers blessh.conf
     if [ -d /run/systemd/system ]; then
         # The D-Bus policy names _blessh; the bus ignores it if it read the

@@ -15,7 +15,10 @@ use std::{
 
 use clap::Parser;
 
-use crate::report::{check, info, Level};
+use crate::{
+    linux::{Effective, Source},
+    report::{check, info, Level},
+};
 
 const UNITS: [&str; 2] = ["blessh-session.socket", "blessh-server.service"];
 const UNIT_FILE: &str = "/usr/lib/systemd/system/blessh-server.service";
@@ -179,27 +182,6 @@ fn bluetoothd_args() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// The server's options from /etc/default/blessh (`BLESSH_ARGS="..."`).
-fn server_args(defaults: &str) -> Vec<String> {
-    defaults
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("BLESSH_ARGS="))
-        .next_back()
-        .map(|a| {
-            a.trim()
-                .trim_matches('"')
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn option_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    let i = args.iter().position(|a| a == name)?;
-    args.get(i + 1).map(String::as_str)
 }
 
 /// A keyword's value in `sshd -T` output.
@@ -499,8 +481,90 @@ fn check_units(adapter_ok: bool) -> bool {
     active && sockets
 }
 
+/// How a value came to be, for the facts of status.
+fn source(from: Source) -> String {
+    match from {
+        Source::Default => "default".into(),
+        Source::Flag(f) => format!("{f} in {}", crate::settings::ARGS),
+        Source::Var(v) => v.into(),
+    }
+}
+
+/// The settings that apply, in a line: the value of each, and where it
+/// comes from when that is not the default.
+fn settings_line(e: &Effective) -> String {
+    let with = |text: String, from: Source| match from {
+        Source::Default => text,
+        from => format!("{text} ({})", source(from)),
+    };
+    [
+        with(
+            format!(
+                "{} session{}",
+                e.max_sessions,
+                if e.max_sessions == 1 { "" } else { "s" }
+            ),
+            e.max_sessions_from,
+        ),
+        with(
+            format!("L2CAP {}", if e.l2cap { "on" } else { "off" }),
+            e.l2cap_from,
+        ),
+        with(
+            (if e.discoverable {
+                "discoverable"
+            } else {
+                "not discoverable"
+            })
+            .to_owned(),
+            e.discoverable_from,
+        ),
+    ]
+    .join(", ")
+}
+
+/// Whether the settings file was changed after the server started: the
+/// server reads it only then.
+fn changed_since_start() -> bool {
+    let pid = output(
+        "systemctl",
+        &["show", "blessh-server.service", "-p", "MainPID", "--value"],
+    )
+    .unwrap_or_default();
+    let pid = pid.trim();
+    if pid.is_empty() || pid == "0" {
+        return false;
+    }
+    let time = |path: &str| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    match (time(DEFAULTS), time(&format!("/proc/{pid}"))) {
+        (Some(file), Some(started)) => file > started,
+        _ => false,
+    }
+}
+
+/// The line of the checks about the settings file, when it has something
+/// to say.
+fn check_settings(settings: &Result<Effective, String>) {
+    match settings {
+        Err(e) => check("Settings", "not valid", Level::Fail, e),
+        Ok(e) if !e.unknown.is_empty() => check(
+            "Settings",
+            "unknown name",
+            Level::Note,
+            &format!("{} in {DEFAULTS} is not a setting", e.unknown.join(", ")),
+        ),
+        Ok(_) if changed_since_start() => check(
+            "Settings",
+            "changed since the start",
+            Level::Note,
+            "sudo systemctl restart blessh-server",
+        ),
+        Ok(_) => {}
+    }
+}
+
 fn status() -> i32 {
-    let args = server_args(&std::fs::read_to_string(DEFAULTS).unwrap_or_default());
+    let settings = crate::linux::effective(&std::fs::read_to_string(DEFAULTS).unwrap_or_default());
     let bluez = check_bluez();
     check_eatt(bluez);
     let iphone = check_iphone();
@@ -508,18 +572,30 @@ fn status() -> i32 {
     let adapter_ok = check_adapters();
     let dump = check_sshd();
     let running = check_units(adapter_ok);
-    if args.iter().any(|a| a == "--discoverable") {
+    check_settings(&settings);
+    if settings.as_ref().is_ok_and(|e| e.discoverable) {
         check("Visible", "also in device lists", Level::Ok, "");
     } else {
         check("Visible", "to blessh clients only", Level::Ok, "");
     }
     println!();
-    match crate::linux::server_name(option_value(&args, "--name")) {
-        Ok(n) => info(
+    let (name, name_from) = match &settings {
+        Ok(e) => (e.name.as_deref(), e.name_from),
+        Err(_) => (None, Source::Default),
+    };
+    match crate::linux::server_name(name) {
+        Ok(n) if name_from == Source::Default => info(
             "Name",
-            &format!("{n} (static host name, or --name in {DEFAULTS})"),
+            &format!(
+                "{n} (the static host name; {} in {DEFAULTS} sets another)",
+                crate::settings::NAME
+            ),
         ),
+        Ok(n) => info("Name", &format!("{n} ({})", source(name_from))),
         Err(e) => info("Name", &e),
+    }
+    if let Ok(e) = &settings {
+        info("Settings", &settings_line(e));
     }
     if let Some(fp) = crate::report::fingerprint(HOST_KEY) {
         info("Host key", &format!("{fp} (same as network SSH)"));
@@ -530,7 +606,7 @@ fn status() -> i32 {
     info("Override", SSHD_CONFIG);
     info(
         "Options",
-        &format!("BLESSH_ARGS in {DEFAULTS}, then sudo systemctl restart blessh-server"),
+        &format!("{DEFAULTS}, then sudo systemctl restart blessh-server"),
     );
     info("Logs", "journalctl -u blessh-server -u 'blessh-session@*'");
     if iphone {
@@ -599,12 +675,18 @@ mod tests {
     }
 
     #[test]
-    fn defaults_file() {
-        let a = server_args("# x\nBLESSH_ARGS=\"--name my-pi --discoverable\"\n");
-        assert_eq!(a, vec!["--name", "my-pi", "--discoverable"]);
-        assert_eq!(option_value(&a, "--name"), Some("my-pi"));
-        assert!(server_args("BLESSH_ARGS=\"\"\n").is_empty());
-        assert!(server_args("#BLESSH_ARGS=\"--name x\"\n").is_empty());
+    fn settings_in_a_line() {
+        let e = crate::linux::effective("").unwrap();
+        assert_eq!(settings_line(&e), "4 sessions, L2CAP on, not discoverable");
+        let e = crate::linux::effective(
+            "BLESSH_MAX_SESSIONS=1\nBLESSH_ARGS=\"--no-l2cap\"\nBLESSH_DISCOVERABLE=yes\n",
+        )
+        .unwrap();
+        assert_eq!(
+            settings_line(&e),
+            "1 session (BLESSH_MAX_SESSIONS), L2CAP off (--no-l2cap in BLESSH_ARGS), \
+             discoverable (BLESSH_DISCOVERABLE)"
+        );
     }
 
     #[test]

@@ -76,7 +76,7 @@ was turned off (linux.md, "Bookworm"); the phone must not show a pairing
 request.
 
 The daemon advertises the host name. To change it, set
-`BLESSH_ARGS="--name my-pi"` in `/etc/default/blessh` and run
+`BLESSH_NAME=my-pi` in `/etc/default/blessh` and run
 `sudo systemctl restart blessh-server`.
 
 Android client (ConnectBot BLE, package `io.github.aluminique.connectbot.ble`,

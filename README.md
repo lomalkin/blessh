@@ -159,10 +159,10 @@ More: [docs/client.md](docs/client.md).
 
 | What | Linux | macOS |
 |---|---|---|
-| Server name | `/etc/hostname`, or `--name` in `/etc/default/blessh` | the computer's name, or `/etc/blessh/name` |
+| Server name | `/etc/hostname`, or `BLESSH_NAME` in `/etc/default/blessh` | the computer's name, or `/etc/blessh/name` |
 | SSH settings for BLE only | above the `Include` in `/etc/blessh/sshd_config` | same |
-| Server options | `BLESSH_ARGS` in `/etc/default/blessh` | — |
-| Shown in Bluetooth device lists | no; `--discoverable` in `BLESSH_ARGS` shows it | always (macOS decides) |
+| Server options | variables in `/etc/default/blessh` | — |
+| Shown in Bluetooth device lists | no; `BLESSH_DISCOVERABLE=yes` shows it | always (macOS decides) |
 | Server state | `blessh server status` | `blessh server status` |
 | Server log | `journalctl -u blessh-server -u 'blessh-session@*'` | `$(brew --prefix)/var/log/blessh.log` |
 | Client cache | `~/.cache/blessh/` | `~/.cache/blessh/` |

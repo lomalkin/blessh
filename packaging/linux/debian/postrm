@@ -8,6 +8,10 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
         rm -f /run/blessh-ecred-off
     fi
 fi
+# The settings file is made by postinst, so dpkg does not remove it.
+if [ "$1" = purge ]; then
+    rm -f /etc/default/blessh
+fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi

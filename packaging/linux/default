@@ -1,8 +1,25 @@
-# Extra arguments for the server, see `blessh server run --help`; restart
-# it after a change: sudo systemctl restart blessh-server
-# Examples:
-#   BLESSH_ARGS="--name my-pi"
-#   BLESSH_ARGS="--adapter hci1"
-#   BLESSH_ARGS="--discoverable"   also show the server in the Bluetooth
-#                                  device lists of phones and computers
+# Settings of the blessh server. After a change:
+#   sudo systemctl restart blessh-server
+# `blessh server status` shows what applies and where it comes from.
+# This file is created once and not changed by upgrades; the settings of
+# the installed version are in /usr/share/blessh/default.
+
+# The advertised name. Empty: the host name.
+BLESSH_NAME=
+
+# The Bluetooth adapter, for example hci1. Empty: hci0, or the first one.
+BLESSH_ADAPTER=
+
+# Sessions at a time.
+BLESSH_MAX_SESSIONS=4
+
+# Offer the L2CAP channel (yes), or the GATT stream only (no).
+BLESSH_L2CAP=yes
+
+# Also show the server in the Bluetooth device lists of phones and
+# computers (yes or no).
+BLESSH_DISCOVERABLE=no
+
+# Other options of `blessh server run --help`, as on a command line. An
+# option given here wins over its variable above.
 BLESSH_ARGS=""

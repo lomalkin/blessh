@@ -189,7 +189,7 @@ over the network with the same rights anyway.
 ### S-7 Host name broadcast
 
 The advertisement and the INFO characteristic contain the host name, which
-anyone nearby can read. Use `--name` in `/etc/default/blessh` to
+anyone nearby can read. Use `BLESSH_NAME` in `/etc/default/blessh` to
 advertise something else; `blessh server status` says so. Since 0.3.0 the
 Linux server stays out of the Bluetooth device lists of phones and
 computers by default, which hides nothing from a scanner
