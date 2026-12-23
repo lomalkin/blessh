@@ -20,6 +20,12 @@ BLESSH_L2CAP=yes
 # computers (yes or no).
 BLESSH_DISCOVERABLE=no
 
+# Unblock Bluetooth when the server starts, if rfkill has it blocked
+# (yes or no). systemd runs this step as root before the server; the
+# server itself never changes the rfkill state. A block set on purpose,
+# by a desktop's Bluetooth switch for example, is lifted too.
+BLESSH_UNBLOCK_BLUETOOTH_ON_START=no
+
 # Other options of `blessh server run --help`, as on a command line. An
 # option given here wins over its variable above.
 BLESSH_ARGS=""

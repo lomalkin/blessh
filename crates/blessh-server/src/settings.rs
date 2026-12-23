@@ -11,10 +11,21 @@ pub const ADAPTER: &str = "BLESSH_ADAPTER";
 pub const MAX_SESSIONS: &str = "BLESSH_MAX_SESSIONS";
 pub const L2CAP: &str = "BLESSH_L2CAP";
 pub const DISCOVERABLE: &str = "BLESSH_DISCOVERABLE";
+/// Read by `unblock-bluetooth`, which systemd runs before the server; the
+/// server only reports it.
+pub const UNBLOCK: &str = "BLESSH_UNBLOCK_BLUETOOTH_ON_START";
 pub const ARGS: &str = "BLESSH_ARGS";
 
 /// The names the settings file may set.
-const KNOWN: [&str; 6] = [NAME, ADAPTER, MAX_SESSIONS, L2CAP, DISCOVERABLE, ARGS];
+const KNOWN: [&str; 7] = [
+    NAME,
+    ADAPTER,
+    MAX_SESSIONS,
+    L2CAP,
+    DISCOVERABLE,
+    UNBLOCK,
+    ARGS,
+];
 
 /// What the variables say; `None` where a variable is unset or empty.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -24,6 +35,7 @@ pub struct Vars {
     pub max_sessions: Option<usize>,
     pub l2cap: Option<bool>,
     pub discoverable: Option<bool>,
+    pub unblock: Option<bool>,
 }
 
 fn yes_no(var: &str, value: &str) -> Result<bool, String> {
@@ -59,6 +71,7 @@ pub fn vars(get: impl Fn(&str) -> Option<String>) -> Result<Vars, String> {
         discoverable: set(DISCOVERABLE)
             .map(|v| yes_no(DISCOVERABLE, &v))
             .transpose()?,
+        unblock: set(UNBLOCK).map(|v| yes_no(UNBLOCK, &v)).transpose()?,
     })
 }
 
@@ -139,7 +152,7 @@ mod tests {
         assert_eq!(
             from(
                 "BLESSH_NAME=my-pi\nBLESSH_ADAPTER=hci1\nBLESSH_MAX_SESSIONS=8\n\
-                 BLESSH_L2CAP=no\nBLESSH_DISCOVERABLE=Yes\n"
+                 BLESSH_L2CAP=no\nBLESSH_DISCOVERABLE=Yes\nBLESSH_UNBLOCK_BLUETOOTH_ON_START=yes\n"
             ),
             Ok(Vars {
                 name: Some("my-pi".into()),
@@ -147,6 +160,7 @@ mod tests {
                 max_sessions: Some(8),
                 l2cap: Some(false),
                 discoverable: Some(true),
+                unblock: Some(true),
             })
         );
     }

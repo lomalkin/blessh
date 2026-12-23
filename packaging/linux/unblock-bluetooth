@@ -1,0 +1,42 @@
+#!/bin/sh
+# Lifts an rfkill soft block of Bluetooth before blessh-server starts, when
+# BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes in /etc/default/blessh (docs/linux.md,
+# "Bluetooth blocked at start"). Off unless asked for: a block is often
+# set on purpose, and blessh otherwise leaves the rfkill state alone.
+#
+# For a machine where BLE is the way in. Raspberry Pi OS starts with its
+# radios blocked and remembers the state by the device's path; a kernel
+# upgrade can change that path, and Bluetooth then stays blocked after the
+# reboot, with nobody there to unblock it.
+#
+# Runs as root before the server, once per start; the server has no
+# privilege and cannot do it. A hardware block cannot be lifted and is left
+# for the server to report.
+#
+# At boot systemd-rfkill restores the saved state a moment after the device
+# appears, which can be after this step has lifted the block (seen on a
+# Raspberry Pi Zero 2 W). So the step looks again every second for WATCH
+# seconds, and the server starts after that.
+#
+# BLESSH_RFKILL exists for tests.
+RFKILL=${BLESSH_RFKILL:-/sys/class/rfkill}
+WATCH=5
+
+case "${BLESSH_UNBLOCK_BLUETOOTH_ON_START:-no}" in
+    [Yy][Ee][Ss]) ;;
+    *) exit 0 ;;
+esac
+left=$WATCH
+while :; do
+    for d in "$RFKILL"/rfkill*; do
+        [ "$(cat "$d/type" 2>/dev/null)" = bluetooth ] || continue
+        [ "$(cat "$d/soft" 2>/dev/null)" = 1 ] || continue
+        if echo 0 > "$d/soft"; then
+            echo "Bluetooth ($(cat "$d/name" 2>/dev/null)) was blocked by rfkill; unblocked, as BLESSH_UNBLOCK_BLUETOOTH_ON_START asks"
+        fi
+    done
+    [ "$left" -gt 0 ] || break
+    left=$((left - 1))
+    sleep 1
+done
+exit 0

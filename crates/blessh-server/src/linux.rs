@@ -342,6 +342,8 @@ pub(crate) struct Effective {
     pub l2cap_from: Source,
     pub discoverable: bool,
     pub discoverable_from: Source,
+    /// Whether systemd unblocks Bluetooth before the server starts.
+    pub unblock: bool,
     /// Names in the file that look like settings and are none.
     pub unknown: Vec<String>,
 }
@@ -413,6 +415,7 @@ pub(crate) fn effective(file: &str) -> Result<Effective, String> {
         l2cap_from,
         discoverable: args.discoverable,
         discoverable_from,
+        unblock: vars.unblock == Some(true),
         unknown: settings::unknown(&pairs),
     })
 }
@@ -1480,6 +1483,7 @@ mod tests {
                 l2cap_from: Source::Default,
                 discoverable: false,
                 discoverable_from: Source::Default,
+                unblock: false,
                 unknown: Vec::new(),
             }
         );
