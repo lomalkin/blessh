@@ -28,6 +28,13 @@ Documentation describes test machines by hardware and OS only.
 Commit messages describe the change. They carry no tool or agent
 attribution (no `Co-Authored-By` for tools, no "Generated with" lines).
 
+## How changes get in
+
+Through a pull request to `dev`, one fix or one feature each, squashed
+when merged; a change to the protocol, to other Bluetooth services or to
+the system starts with an issue. The rules for sending one, and for
+reporting a problem: [CONTRIBUTING.md](../CONTRIBUTING.md).
+
 ## Before changing behaviour
 
 * Protocol and client-facing behaviour: read
@@ -46,6 +53,7 @@ attribution (no `Co-Authored-By` for tools, no "Generated with" lines).
 
 | File | Contents |
 |---|---|
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | What to send and what to discuss first, reporting a problem, pull requests, changes to the protocol |
 | [architecture.md](architecture.md) | Principles, platforms, transports, components, session model |
 | [protocol.md](protocol.md) | The specification: requirements for clients and servers, discovery, names, GATT service, L2CAP channel and handshake, BleStream, test vectors |
 | [compatibility.md](compatibility.md) | What installed clients rely on and how the protocol grows |
