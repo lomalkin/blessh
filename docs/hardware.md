@@ -370,6 +370,100 @@ release, as published, on 2026-11-29 on the same machines.
   to the Pi Zero 2 W, `sudo dmesg` and `seq 1 20000` complete, the server
   at 0.1 % of a core.
 
+### blessh 0.3.3 before release
+
+A CI build of the trunk (`0.3.2~ci90`) on 2026-12-23, installed over the
+released 0.3.2: Debian packages on the Pi 3 B+ (BlueZ 5.82), two Pi Zero 2
+W (one on Debian 12 with BlueZ 5.66, one on Debian 13 with BlueZ 5.82)
+and the Linux laptop (Ubuntu 26.04, BlueZ 5.85); the Homebrew formula from
+a local tap on the MacBook (macOS 15.7), which kept the Bluetooth
+permission and restarted the server by itself. A Pi 5 stayed on the
+released 0.3.2; the Android 11 phone with ConnectBot blessh was driven
+through adb; a second MacBook (macOS 27.2) had the released 0.3.2 as a
+client. This release changes the client's command line and two messages
+on macOS, not the transports, so nothing new was expected on the link,
+and nothing was found.
+
+* What the release fixes. `scp -S blessh`: 200 KB each way with equal
+  checksums on the four pairs of a Pi Zero 2 W with the Pi 3 B+ (8 of 8,
+  90 to 137 s each), between the laptop and the MacBook both ways, and 50
+  KB from the MacBook to the Pi 5; `sftp -S blessh` from the laptop to the
+  MacBook and from the MacBook to the Pi 5; `blessh -- name` on the same
+  pairs. The released 0.3.2 client fails them with "hostname contains
+  invalid characters" (seen for all three on the laptop, for `scp -S` and
+  `--` on the MacBook). The list's
+  question about the user, on the laptop and on the MacBook: asked and
+  answered with Enter 3 of 3, not asked with `user@` 3 of 3.
+* The phone, on the laptop, the MacBook, the Pi 3 B+ and both Pi Zero 2 W:
+  login, `htop`, `seq 1 20000`, Ctrl-C during `yes`, four to six short
+  sessions in a row; `sudo dmesg` completes on both Pi Zero 2 W (the fix
+  of 0.3.2). Two sessions on one link on the laptop, the MacBook and the
+  Pi 3 B+; on the laptop also a session idle for 10 minutes and Bluetooth
+  switched off on the phone with a command running (the session ended on
+  the server at once), then a reconnect. The GATT stream (server with
+  `--no-l2cap`) on the laptop and the Pi 3 B+: login and output pass. 44
+  sessions, none failed.
+* Linux to Linux, `e2e-bench.sh -s 2` and `e2e-cycles.sh -n 5 -m all`: the
+  four pairs of a Pi Zero 2 W with the Pi 3 B+ 9 of 9 each, and 10 of 10
+  on three pairs, 9 of 10 on one (one session did not find the server; in
+  forty more sessions it did not happen again); the laptop and the Pi 3
+  B+ both ways 9 of 9 and 10 of 10 (12 to 15 KB/s), with stage 3 from the
+  laptop 14 of 14. The GATT stream from the Pi 3 B+ to each Pi Zero 2 W:
+  login passes.
+* From the Pi Zero 2 W on Debian 12 to the Pi 3 B+ a session now and then
+  did not come up. The released 0.3.2 client, unpacked next to the build
+  under test and run in turns with it on the same board, did the same:
+  one such session in three rounds of stage 2 with each. The first runs
+  of two pairs were lost to a controller of the Pi 3 B+ and repeated.
+* macOS: the laptop to the MacBook 9 of 9, stage 3 14 of 14 and 10 of 10;
+  the MacBook to the laptop 9 of 9 (24 KB/s each way) and 10 of 10; the
+  MacBook to the Pi 5 with its released 0.3.2 server 37 of 37 sessions.
+  Sessions that stayed silent were alive at the end: 30 minutes from the
+  laptop to the MacBook, 20 minutes from the MacBook to the Pi 5.
+* The released 0.3.2 client on the second MacBook to the servers of this
+  build on the laptop, the Pi 3 B+, both Pi Zero 2 W and the MacBook:
+  login, and 100 KB each way with equal checksums to the four Linux
+  servers.
+* The laptop's downloads from the MacBook ran at 0.6 KB/s instead of 9:
+  thirteen days earlier its client had fallen back to a receive MTU of 64
+  for that server, and the client goes on with the channel that worked
+  last time (`~/.cache/blessh/channels`). With an empty cache the session
+  used MTU 1024 again. The same code is in 0.3.2; removing the server's
+  line from that file is the way out for now.
+* The Pi 5 as a client, with the released 0.3.2: link setup failed (HCI
+  0x3e) in 19 of 20 sessions to the MacBook and 4 of 5 to the laptop,
+  while the laptop and the second MacBook reached the same servers without
+  a miss. Its client role has failed in every run so far, more this time;
+  as a server it passed.
+* Two Pi Zero 2 W with each other, once each way: 8 of 9, and 6 of 9 with
+  the board on Debian 12 as the server, where the 100 KB download stalled
+  at about 64 KiB as in the runs above and the controller hung after it.
+* Controllers hung without a session being at fault, each time until a
+  reboot: the Pi 3 B+ twice (hardware error 0x00, and once silently), the
+  Pi Zero 2 W on Debian 12 twice (command tx timeout).
+* The build of the trunk at version 0.3.3 (`0.3.3~ci95`), the same code
+  with the new version number. Installed with apt over the released 0.3.2
+  on the Pi 5, a Pi Zero 2 W and the laptop, and over the build above on
+  the other two boards: each time the package restarted the running
+  server and printed its status, and the host key, the options and the
+  sshd configuration stayed as they were. `brew upgrade` from the
+  released 0.3.2 on the MacBook: the server restarted itself with the new
+  program and kept the Bluetooth permission. Then one session from the
+  laptop to each of the five other servers and back from the Pi 3 B+ and
+  the MacBook; the released 0.3.2 client on the second MacBook to all
+  five servers of this build; `scp -S blessh`, `blessh -- name` and the
+  list's question once more on the laptop and on the MacBook. A session
+  from the laptop to the Pi 3 B+ that stayed silent for 61 minutes was
+  alive at the end (S14).
+* Software checks on the laptop: fmt, clippy, the unit tests, the loopback
+  test, `cargo deny`; the list's pseudo-terminal tests 20 times in a row.
+  `tests/e2e-vhci.sh` was not run (it does not run there, see the section
+  on 0.3.2).
+* Not run with this build: the status of a logged-out user and the lines
+  about the Bluetooth permission on macOS, which need a person at the
+  Mac; both were checked by hand on the builds of their changes, on
+  macOS 15.7 and 27.2.
+
 ## Clients
 
 | Date | Client | OS | App build | Server | Result | Notes |
