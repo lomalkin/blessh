@@ -141,7 +141,9 @@ what `blessh` shows of them.
 
 One line before the session says which transport is in use:
 `blessh: my-pi AA:BB:CC:DD:EE:FF: l2cap, mtu 1024`, or `gatt, frame 497`
-with a server that offers no channel.
+with a server that offers no channel. On macOS the line has the device's
+identifier and the channel's PSM: `blessh: my-pi 8089ab2c-…: l2cap, psm
+128`.
 
 A server can offer several L2CAP channels. `blessh` checks each with a
 short handshake before SSH starts, falls back to the next one (and to the

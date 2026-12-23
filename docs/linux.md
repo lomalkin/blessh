@@ -55,7 +55,7 @@ systemctl restart blessh-server`:
 | Option | Meaning |
 |---|---|
 | `--name NAME` | advertised name; default: the static host name from `/etc/hostname`, which neither DHCP nor avahi's renames on mDNS conflicts change |
-| `--adapter hci1` | Bluetooth adapter; default: BlueZ's default adapter |
+| `--adapter hci1` | Bluetooth adapter; default: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot |
 | `--max-sessions N` | sessions at a time over all transports (default 4; `MaxConnections` in `blessh-session.socket` must allow as many) |
 | `--no-l2cap` | serve the GATT stream only |
 | `--discoverable` | also show the server in the Bluetooth device lists of phones and computers (see below) |
@@ -130,6 +130,14 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
   to do if it is blocked by rfkill (`sudo rfkill unblock bluetooth`) or
   powered off (`bluetoothctl power on`). The package does not change the
   rfkill state.
+* Raspberry Pi OS: a kernel upgrade can leave Bluetooth blocked. The
+  system starts every radio blocked (`options rfkill default_state=0` in
+  `/etc/modprobe.d/rfkill_default.conf`) and restores the saved state by
+  the device's path; a new kernel can give the Bluetooth device another
+  path (seen between 6.12 and 6.18), for which nothing is saved. The
+  server then waits, blocked, after the reboot into the new kernel. One
+  `sudo rfkill unblock bluetooth` is remembered from then on. Where BLE is
+  the way into the machine, keep another way in for that reboot.
 
 `blessh-server.service` starts with `bluetooth.target` and, for boots where
 that target does not come up (a systemd soft-reboot, where the adapter is

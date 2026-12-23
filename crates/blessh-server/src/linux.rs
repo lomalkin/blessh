@@ -50,7 +50,7 @@ use tokio::{
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: BlueZ GATT server")]
 struct Args {
-    /// Bluetooth adapter to use (default: BlueZ default adapter).
+    /// Bluetooth adapter to use (default: hci0, else the first by name).
     #[arg(long)]
     adapter: Option<String>,
     /// Advertised name, by host name rules (default: the static host name
