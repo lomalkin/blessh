@@ -1,0 +1,43 @@
+name: Something does not work
+description: A problem with the blessh client or server
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check first that the problem is in the latest release: only the latest release is supported.
+        Replace host names, user names and Bluetooth addresses in what you paste (`my-pi`, `alice`, `AA:BB:CC:DD:EE:FF`).
+        A security problem does not belong here: see [docs/SECURITY.md](https://github.com/lomalkin/blessh/blob/dev/docs/SECURITY.md#reporting-a-vulnerability).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The exact steps, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: client
+    attributes:
+      label: Client
+      description: "`blessh --version`, the system and its version. For a phone: the model, the Android or iOS version and the app."
+    validations:
+      required: true
+  - type: textarea
+    id: server
+    attributes:
+      label: Server
+      description: "`blessh --version`, the hardware by model, the system and its version, `bluetoothctl --version` and `uname -r` on Linux."
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: blessh server status
+      description: What `blessh server status` prints on the server.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Server log
+      description: "Linux: `journalctl -u blessh-server -u 'blessh-session@*' --since '10 min ago'`. macOS: `$(brew --prefix)/var/log/blessh.log`."
+      render: text

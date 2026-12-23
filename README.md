@@ -185,6 +185,8 @@ More: [docs/client.md](docs/client.md).
   components of this implementation.
 * [docs/development.md](docs/development.md),
   [docs/testing.md](docs/testing.md): building, testing, releasing.
+* [CONTRIBUTING.md](CONTRIBUTING.md): reporting a problem, sending a
+  change, what to discuss first.
 
 # License
 
