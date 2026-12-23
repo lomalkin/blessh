@@ -11,6 +11,10 @@
 //! Rows are only ever appended, so the list needs no cursor control and
 //! works on any terminal; the terminal is in non-canonical mode, without
 //! echo and signals, until a key is pressed.
+//!
+//! When the arguments name no user, the list asks for one after the
+//! server is chosen ("login as"), with ssh's own choice for that server as
+//! the default.
 
 use std::{
     io::{self, IsTerminal, Read},
@@ -210,6 +214,108 @@ fn read_keys(buf: &mut [u8]) -> usize {
     n.max(0) as usize
 }
 
+/// The user ssh would log in as on `target` with these arguments: its own
+/// answer, which knows `~/.ssh/config`.
+fn ssh_user(args: &[String], target: &str) -> Option<String> {
+    let out = Command::new("ssh")
+        .arg("-G")
+        .args(cli::with_server(args, target))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| parse_ssh_user(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
+}
+
+/// The `user` line of `ssh -G`.
+fn parse_ssh_user(config: &str) -> Option<String> {
+    config
+        .lines()
+        .find_map(|l| l.strip_prefix("user "))
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty())
+}
+
+/// The user running blessh, as ssh would name it by default.
+fn current_user() -> Option<String> {
+    ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok())
+        .filter(|u| !u.is_empty())
+}
+
+/// An answer to "login as": None for the default (an empty line), the
+/// name otherwise, or what is wrong with it.
+fn user_name(answer: &str) -> Result<Option<String>, String> {
+    let name = answer.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.starts_with('-')
+        || name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '@')
+    {
+        return Err(format!("{name:?} is not a user name"));
+    }
+    Ok(Some(name.to_owned()))
+}
+
+/// What the answer to "login as" leads to.
+enum Login {
+    /// Connect; with the user to name, or as ssh chooses.
+    As(Option<String>),
+    /// The terminal's input ended (Ctrl-D).
+    Quit,
+}
+
+/// Asks who logs in on `target`, unless the arguments say it or
+/// `~/.ssh/config` sets a user of its own for that server. The terminal is
+/// back in its own mode, so the line is edited as usual and Ctrl-C ends
+/// blessh.
+fn ask_user(args: &[String], target: &str, style: &Style) -> Login {
+    if cli::names_user(args) {
+        return Login::As(None);
+    }
+    let me = current_user();
+    let default = match ssh_user(args, target) {
+        // ssh has another name for this server: its configuration says who.
+        Some(u) if me.as_ref().is_some_and(|me| *me != u) => return Login::As(None),
+        Some(u) => u,
+        None => me.unwrap_or_default(),
+    };
+    // SAFETY: no preconditions; drops keys typed while the list was up.
+    unsafe { libc::tcflush(0, libc::TCIFLUSH) };
+    loop {
+        print!("login as [{default}]: ");
+        let _ = io::Write::flush(&mut io::stdout());
+        // The terminal hands over one line at a time; what is typed after
+        // it stays for ssh.
+        let mut line = [0u8; 256];
+        let n = read_keys(&mut line);
+        if n == 0 {
+            println!();
+            return Login::Quit;
+        }
+        match user_name(&String::from_utf8_lossy(&line[..n])) {
+            Ok(user) => {
+                let shown = user.as_deref().unwrap_or(&default);
+                println!(
+                    "{}",
+                    style.dim(&format!(
+                        "Tip: the user can be given at once, for example: blessh {shown}@{target}"
+                    ))
+                );
+                return Login::As(user);
+            }
+            Err(e) => eprintln!("blessh: {e}"),
+        }
+    }
+}
+
 /// What a key does.
 enum Action {
     Connect(usize),
@@ -355,7 +461,12 @@ fn pick(args: &[String], style: &Style, child: &mut Child) -> i32 {
                     restore_terminal();
                     let target = target(&rows, i);
                     let device = (target != row.id).then_some(row.id.as_str());
-                    let e = cli::exec_ssh(&cli::with_server(args, target), device);
+                    let destination = match ask_user(args, target, style) {
+                        Login::Quit => return 0,
+                        Login::As(Some(user)) => format!("{user}@{target}"),
+                        Login::As(None) => target.to_owned(),
+                    };
+                    let e = cli::exec_ssh(&cli::with_server(args, &destination), device);
                     eprintln!("blessh: cannot run ssh: {e}");
                     return 1;
                 }
@@ -383,6 +494,30 @@ mod tests {
         assert_eq!(index_of(b'q'), None);
         assert_eq!(index_of(b'0'), None);
         assert_eq!(index_of(b'\r'), None);
+    }
+
+    #[test]
+    fn answers_to_login_as() {
+        assert_eq!(user_name("\n"), Ok(None));
+        assert_eq!(user_name("  \n"), Ok(None));
+        assert_eq!(user_name("pi\n"), Ok(Some("pi".into())));
+        assert_eq!(
+            user_name("  alice.b-c_1 \r\n"),
+            Ok(Some("alice.b-c_1".into()))
+        );
+        for bad in ["pi user\n", "-oProxyCommand=x\n", "pi@host\n", "pi\x1b[A\n"] {
+            assert!(user_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_user_ssh_would_take() {
+        let config = "host my-pi\nuser pi\nhostname my-pi\nport 22\n";
+        assert_eq!(parse_ssh_user(config).as_deref(), Some("pi"));
+        assert_eq!(
+            parse_ssh_user("hostname my-pi\nuserknownhostsfile x\n"),
+            None
+        );
     }
 
     #[test]

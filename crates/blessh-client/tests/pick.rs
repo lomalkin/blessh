@@ -1,12 +1,17 @@
 //! `blessh` without a server, on a pseudo-terminal: a fake scanner lists
 //! servers (BLESSH_SCANNER) and a fake ssh on PATH prints the arguments it
-//! got and the terminal's mode, so the list, the keys, the ssh command
-//! line, the terminal's restoration and the scanner's end can be checked
-//! without Bluetooth.
+//! got and the terminal's mode, so the list, the keys, the question about
+//! the user, the ssh command line, the terminal's restoration and the
+//! scanner's end can be checked without Bluetooth. The fake ssh answers
+//! `ssh -G` with the user FAKE_SSH_USER, as a `User` line in
+//! `~/.ssh/config` would, else with USER.
 
 use std::{
     fs,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -26,6 +31,12 @@ exec sleep 600
 "#;
 
 const SSH: &str = r#"#!/bin/sh
+if [ "$1" = "-G" ]; then
+    echo "$*" > "$FAKE_DIR/ssh-G"
+    echo "hostname x"
+    echo "user ${FAKE_SSH_USER:-$USER}"
+    exit 0
+fi
 for a in "$@"; do printf 'ARG<%s>\n' "$a"; done
 stty -a | tr ' ' '\n' | grep -E '^-?(icanon|echo)$' | sed 's/^/TTY</; s/$/>/'
 "#;
@@ -78,6 +89,8 @@ impl Session {
             .env("PATH", path)
             .env("BLESSH_SCANNER", dir.join("scanner"))
             .env("FAKE_DIR", &dir)
+            .env("USER", "tester")
+            .env_remove("FAKE_SSH_USER")
             .env("NO_COLOR", "1")
             .env("LANG", "C")
             .env_remove("LC_ALL")
@@ -87,6 +100,17 @@ impl Session {
             .stderr(io());
         for (k, v) in env {
             cmd.env(k, v);
+        }
+        // The pseudo-terminal becomes blessh's controlling terminal, so
+        // that Ctrl-C typed in its own mode reaches blessh as a signal.
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
         let child = cmd.spawn().unwrap();
         Session {
@@ -214,10 +238,16 @@ fn connects_by_name_to_the_device_listed() {
     s.expect(" 1  my-pi ");
     s.expect(" 2  garage-pi ");
     s.press(b"2");
+    s.expect("login as [tester]: ");
+    s.press(b"\n");
     assert_eq!(s.finish(), 0, "{}", s.output);
     let out = &s.output;
     assert!(out.contains("-> garage-pi"), "{out}");
     assert!(out.contains("ARG<garage-pi>"), "{out}");
+    assert!(
+        out.contains("Tip: the user can be given at once, for example: blessh tester@garage-pi"),
+        "{out}"
+    );
     assert!(
         out.contains("proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
         "{out}"
@@ -237,6 +267,8 @@ fn a_duplicate_name_is_reached_by_address() {
     s.expect(" 3  MY-PI ");
     s.expect("same name as 1");
     s.press(b"3");
+    s.expect("login as [tester]: ");
+    s.press(b"\n");
     assert_eq!(s.finish(), 0, "{}", s.output);
     let out = &s.output;
     assert!(out.contains("ARG<AA:AA:AA:AA:AA:03>"), "{out}");
@@ -256,6 +288,97 @@ fn keeps_the_user_options_and_command() {
             && out.contains("ARG<alice@garage-pi>\r\nARG<uname>\r\nARG<-a>"),
         "{out}"
     );
+    assert!(!out.contains("login as") && !out.contains("Tip:"), "{out}");
+}
+
+#[test]
+fn asks_who_logs_in_and_names_that_user() {
+    let mut s = Session::start("login", &["-p", "22"], &[], b"");
+    s.expect(" 2  garage-pi ");
+    s.press(b"2");
+    s.expect("login as [tester]: ");
+    assert!(s.terminal_restored());
+    s.press(b"pi\n");
+    assert_eq!(s.finish(), 0, "{}", s.output);
+    let out = &s.output;
+    assert!(
+        out.contains("ARG<-p>\r\nARG<22>\r\n") && out.contains("ARG<pi@garage-pi>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
+        "{out}"
+    );
+    assert!(out.contains("ARG<HostKeyAlias=blessh-garage-pi>"), "{out}");
+    assert!(
+        out.contains("Tip: the user can be given at once, for example: blessh pi@garage-pi"),
+        "{out}"
+    );
+    // ssh was asked about the server chosen, with the user's options.
+    let asked = fs::read_to_string(s.dir.join("ssh-G")).unwrap();
+    assert_eq!(asked.trim(), "-G -p 22 garage-pi");
+}
+
+#[test]
+fn asks_again_after_an_answer_that_is_not_a_user_name() {
+    let mut s = Session::start("badname", &[], &[], b"");
+    s.expect(" 2  garage-pi ");
+    s.press(b"2");
+    s.expect("login as [tester]: ");
+    s.press(b"pi user\n");
+    s.expect("is not a user name");
+    s.press(b"-oProxyCommand=x\n");
+    s.read_for(300);
+    assert_eq!(
+        s.output.matches("is not a user name").count(),
+        2,
+        "{}",
+        s.output
+    );
+    assert_eq!(
+        s.output.matches("login as [tester]: ").count(),
+        3,
+        "{}",
+        s.output
+    );
+    s.press(b" pi \n");
+    assert_eq!(s.finish(), 0, "{}", s.output);
+    assert!(s.output.contains("ARG<pi@garage-pi>"), "{}", s.output);
+}
+
+#[test]
+fn does_not_ask_when_the_arguments_or_ssh_name_the_user() {
+    for args in [&["-l", "alice"][..], &["-o", "User=alice"], &["alice@"]] {
+        let mut s = Session::start("given", args, &[], b"");
+        s.expect(" 2  garage-pi ");
+        s.press(b"2");
+        assert_eq!(s.finish(), 0, "{args:?}: {}", s.output);
+        assert!(!s.output.contains("login as"), "{args:?}: {}", s.output);
+        assert!(!s.output.contains("Tip:"), "{args:?}: {}", s.output);
+        assert!(!s.dir.join("ssh-G").exists(), "{args:?}");
+    }
+    // A user that ssh's configuration sets for the server counts as given.
+    let mut s = Session::start("config", &[], &[("FAKE_SSH_USER", "pi")], b"");
+    s.expect(" 2  garage-pi ");
+    s.press(b"2");
+    assert_eq!(s.finish(), 0, "{}", s.output);
+    assert!(!s.output.contains("login as"), "{}", s.output);
+    assert!(s.output.contains("ARG<garage-pi>"), "{}", s.output);
+}
+
+#[test]
+fn the_question_can_be_left() {
+    for (keys, code) in [(&b"\x04"[..], 0), (b"\x03", 130)] {
+        let mut s = Session::start("leave", &[], &[], b"");
+        s.expect(" 1  my-pi ");
+        s.press(b"1");
+        s.expect("login as [tester]: ");
+        s.press(keys);
+        assert_eq!(s.finish(), code, "{keys:?}: {}", s.output);
+        assert!(!s.output.contains("ARG<"), "{keys:?}: {}", s.output);
+        assert!(s.terminal_restored(), "{keys:?}");
+        assert!(s.scanner_gone(), "{keys:?}");
+    }
 }
 
 #[test]
