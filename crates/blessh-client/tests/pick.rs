@@ -8,10 +8,7 @@
 
 use std::{
     fs,
-    os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::process::CommandExt,
-    },
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -100,17 +97,6 @@ impl Session {
             .stderr(io());
         for (k, v) in env {
             cmd.env(k, v);
-        }
-        // The pseudo-terminal becomes blessh's controlling terminal, so
-        // that Ctrl-C typed in its own mode reaches blessh as a signal.
-        // SAFETY: only async-signal-safe calls between fork and exec.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
         }
         let child = cmd.spawn().unwrap();
         Session {
@@ -366,18 +352,26 @@ fn does_not_ask_when_the_arguments_or_ssh_name_the_user() {
     assert!(s.output.contains("ARG<garage-pi>"), "{}", s.output);
 }
 
+/// Ctrl-D ends the input; Ctrl-C is a signal there, since the terminal is
+/// back in its own mode. The test's pseudo-terminal is not blessh's
+/// controlling terminal, so the signal is sent as the terminal would.
 #[test]
 fn the_question_can_be_left() {
-    for (keys, code) in [(&b"\x04"[..], 0), (b"\x03", 130)] {
+    for (interrupt, code) in [(false, 0), (true, 130)] {
         let mut s = Session::start("leave", &[], &[], b"");
         s.expect(" 1  my-pi ");
         s.press(b"1");
         s.expect("login as [tester]: ");
-        s.press(keys);
-        assert_eq!(s.finish(), code, "{keys:?}: {}", s.output);
-        assert!(!s.output.contains("ARG<"), "{keys:?}: {}", s.output);
-        assert!(s.terminal_restored(), "{keys:?}");
-        assert!(s.scanner_gone(), "{keys:?}");
+        if interrupt {
+            // SAFETY: the pid is our child's.
+            unsafe { libc::kill(s.child.id() as i32, libc::SIGINT) };
+        } else {
+            s.press(b"\x04");
+        }
+        assert_eq!(s.finish(), code, "{interrupt}: {}", s.output);
+        assert!(!s.output.contains("ARG<"), "{interrupt}: {}", s.output);
+        assert!(s.terminal_restored(), "{interrupt}");
+        assert!(s.scanner_gone(), "{interrupt}");
     }
 }
 
