@@ -43,7 +43,14 @@ nothing is opened to the network. Settings for BLE sessions only go above
 the `Include` line in `/etc/blessh/sshd_config`; the file sets `SetEnv
 BLESSH=1` there, so a session can tell that it came over BLE. Nothing of
 blessh runs as root, so `brew upgrade` needs no sudo; a running server
-restarts itself with the new version once no session is open.
+restarts itself with the new version once no session is open. An upgrade
+does not touch the launchd job or `/etc/blessh/sshd_config`; `blessh
+server enable` can be run again at any time and brings the job up to
+date if a new version changed it. A configuration file that is already
+there is kept as it is.
+
+BLE sessions reach sshd from 127.0.0.1, so a `Match Address 127.0.0.1`
+block in the system configuration applies to them.
 
 `disable` stops the service and removes the launchd job; `/etc/blessh`
 (the sshd configuration and the name file) stays until removed by hand.
@@ -66,8 +73,9 @@ The server advertises the computer's HostName if one is set, else its
 ComputerName (System Settings, General, About, Name), read at every start.
 The " (2)" that macOS appends to the ComputerName when another computer on
 the network has the same name is dropped, so such renames do not change the
-server's name; LocalHostName and the name DHCP hands out are not used.
-`/etc/blessh/name` sets another name. Names follow host name rules
+server's name. If neither gives a valid name, the LocalHostName is taken,
+and last the first part of the host name. `/etc/blessh/name` sets another
+name. Names follow host name rules
 ([client.md](client.md#server-names)).
 
 ## Visibility
@@ -90,7 +98,8 @@ its connection to sshd. sshd logs the same port as the client's (`from
 sudo log show --last 1h --info --predicate 'process BEGINSWITH "sshd" AND eventMessage CONTAINS "127.0.0.1"'
 ```
 
-macOS's process names (`sshd`, `sshd-session`) and the PAM service
+macOS's process names (`sshd`, `sshd-session`, and `sshd-auth` from
+OpenSSH 10 on) and the PAM service
 (`sshd`) cannot be changed without replacing system files, and BSM audit
 is deprecated on macOS and off by default, so the port is what ties the
 two logs together. Other changes to the system's logging, such as
@@ -101,7 +110,7 @@ possible.
 ## Why a localhost sshd job
 
 The macOS server hands every BLE session to the system's sshd through a
-private launchd job on localhost (option 4 below). This section records
+private launchd job on localhost (option 3 below). This section records
 why, and the alternatives that were compared. Linux is not affected: there the
 session socket of systemd runs `sshd -i` as root with the system
 configuration.
@@ -139,7 +148,7 @@ configuration.
 2. **Remote Login on localhost.** The user turns on Remote Login in
    System Settings; the server connects to `127.0.0.1:22` for every
    session.
-4. **Private localhost sshd (chosen).** `blessh server enable` installs
+3. **Private localhost sshd (chosen).** `blessh server enable` installs
    once, with `sudo`, a LaunchDaemon like Apple's `ssh.plist` that listens
    on `127.0.0.1` only and starts the system `/usr/sbin/sshd -i -f
    /etc/blessh/sshd_config` per connection; that file includes
@@ -147,7 +156,7 @@ configuration.
    sshd runs as root; the plist and the configuration are root-owned
    files that upgrades never touch.
 
-| | 1 sshd as the user | 2 Remote Login | 4 private localhost sshd |
+| | 1 sshd as the user | 2 Remote Login | 3 private localhost sshd |
 |---|---|---|---|
 | Privileges to enable | none | an admin turns on Remote Login once | `sudo` once |
 | Privileges to upgrade | none | none | none |
@@ -169,7 +178,7 @@ either way): only one account can log in, only with keys, and the
 administrator's configuration applies only where it does not need root.
 Option 2 keeps the system's SSH completely but opens SSH to every network
 the Mac joins and depends on a setting the user, MDM or "Allow access
-for" lists can change. Option 4 keeps the system's SSH completely, stays
+for" lists can change. Option 3 keeps the system's SSH completely, stays
 off the network and works with Remote Login off, for one `sudo` when the
 server is enabled.
 
@@ -190,11 +199,12 @@ it:
   server can only point to System Settings.
 * An administrator's `Match Address 127.0.0.1` applies to BLE.
 
-**4. Private localhost sshd.** The mechanism of option 2 on a port of its
+**3. Private localhost sshd.** The mechanism of option 2 on a port of its
 own. Costs: one `sudo` at enable and at disable; a fixed loopback port
 that another program could hold (enable checks it); if Remote Login was
 never on, the host keys may not exist yet and enable creates them
-(`ssh-keygen -A`).
+(`ssh-keygen -A`); an administrator's `Match Address 127.0.0.1` applies
+to BLE, as in option 2.
 
 Checked on a Mac with macOS 15.7 (OpenSSH 9.9) with a LaunchDaemon
 listening on `127.0.0.1:22022` (`SockNodeName`, `inetdCompatibility`
@@ -215,6 +225,7 @@ With blessh 0.2.0 on the same Mac: BLE sessions from Linux clients
 through the job, `enable` run again without asking for sudo, the 0.1
 setup replaced, and a reinstall of the formula after which the server
 restarted itself once idle. Not checked yet: a reboot, Remote Login off.
+Runs with later versions are in [hardware.md](hardware.md).
 
 ### Why TCP
 

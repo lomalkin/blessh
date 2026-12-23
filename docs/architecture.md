@@ -169,7 +169,8 @@ not deliver it), phones, and Apple's CoreBluetooth against a BlueZ server.
 
 * Anyone in range can attempt logins; only sshd's policy limits them, and
   not per source. Use keys, not passwords.
-* A lost link ends the session; there is no resumption.
+* A lost link ends the session; there is no resumption. `tmux` on the
+  server keeps the shell ([client.md](client.md#lost-links)).
 * The advertised name is public, like a host name on a network.
 * The GATT stream shares BlueZ's limits: one session, EATT off on both
   sides, and before BlueZ 5.76 other devices nearby can disturb it.
