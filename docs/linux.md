@@ -60,6 +60,7 @@ systemctl restart blessh-server`:
 | `BLESSH_MAX_SESSIONS` | sessions at a time over all transports (4; `MaxConnections` in `blessh-session.socket` must allow as many) |
 | `BLESSH_L2CAP` | `no` serves the GATT stream only |
 | `BLESSH_DISCOVERABLE` | `yes` also shows the server in the Bluetooth device lists of phones and computers (see below) |
+| `BLESSH_UNBLOCK_BLUETOOTH_ON_START` | `yes` lifts an rfkill block of Bluetooth when the server starts (see [Bluetooth blocked at start](#bluetooth-blocked-at-start)) |
 | `BLESSH_ARGS` | other options of `blessh server run --help`, as on a command line |
 
 Each of the first five is also an option of the server (`--name`,
@@ -142,19 +143,56 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
   to do if it is blocked by rfkill (`sudo rfkill unblock bluetooth`) or
   powered off (`bluetoothctl power on`). The package does not change the
   rfkill state.
-* Raspberry Pi OS: a kernel upgrade can leave Bluetooth blocked. The
-  system starts every radio blocked (`options rfkill default_state=0` in
-  `/etc/modprobe.d/rfkill_default.conf`) and restores the saved state by
-  the device's path; a new kernel can give the Bluetooth device another
-  path (seen between 6.12 and 6.18), for which nothing is saved. The
-  server then waits, blocked, after the reboot into the new kernel. One
-  `sudo rfkill unblock bluetooth` is remembered from then on. Where BLE is
-  the way into the machine, keep another way in for that reboot.
+* A system that starts with its radios blocked can lose Bluetooth at a
+  kernel upgrade: [Bluetooth blocked at start](#bluetooth-blocked-at-start).
 
 `blessh-server.service` starts with `bluetooth.target` and, for boots where
 that target does not come up (a systemd soft-reboot, where the adapter is
 already there), with `multi-user.target`; it then starts bluetoothd through
 D-Bus activation if `bluetooth.service` is enabled.
+
+## Bluetooth blocked at start
+
+The server never changes the rfkill state by itself: a block is often
+set on purpose. Blocked, it waits, and `blessh server status` and the
+journal say `sudo rfkill unblock bluetooth`.
+
+Raspberry Pi OS starts every radio blocked (`options rfkill
+default_state=0` in `/etc/modprobe.d/rfkill_default.conf`) and restores
+the saved state by the device's path. A new kernel can give the
+Bluetooth device another path (seen between 6.12 and 6.18), for which
+nothing is saved: after the reboot into the new kernel Bluetooth is
+blocked, and so is the way in over BLE. One `sudo rfkill unblock
+bluetooth` is remembered from then on. On such a system status has the
+line `Radios at boot: blocked by default`.
+
+Where BLE is the way into the machine, `BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes`
+in `/etc/default/blessh` lifts a soft block each time the server starts,
+at boot too. systemd runs that step as root before the server
+(`/usr/lib/blessh/unblock-bluetooth`, a few lines of shell); the server
+itself has no privilege. It is off by default, and with it a block set
+on purpose does not last past the next start of the server. A hardware
+block cannot be lifted.
+
+## A controller that does not answer
+
+A Bluetooth controller can stop answering while the kernel and BlueZ
+still show its adapter as on: seen on Raspberry Pi boards under load and
+with a weak power supply. Clients then do not find the server, or find
+it and cannot connect. The kernel log has `Bluetooth: hci0: command tx
+timeout` or `hardware error`.
+
+`blessh server status` asks the controller of the server's adapter for
+its version, the one check that reaches the controller itself:
+
+```
+  Controller          answers, Bluetooth 5.0     OK
+  Controller          does not answer            FAIL
+```
+
+blessh does not reset a controller: that belongs to the system, and to
+whoever looks after its hardware. On the boards tested here a reboot
+brought the controller back, and nothing less did.
 
 ## Desktop systems
 

@@ -153,6 +153,27 @@ else
 fi
 grep -q 'ExecStartPre=+/usr/lib/blessh/eatt-off' /usr/lib/systemd/system/blessh-server.service
 check "service runs eatt-off" $?
+
+# Unblocking Bluetooth at start: only when asked, only a soft block, only
+# Bluetooth (stand-in files for /sys/class/rfkill).
+mkdir -p "$T/rfkill/rfkill0" "$T/rfkill/rfkill1" "$T/rfkill/rfkill2"
+rf() { echo "$2" > "$T/rfkill/$1/type"; echo "$3" > "$T/rfkill/$1/soft"; echo "$1" > "$T/rfkill/$1/name"; }
+rf rfkill0 bluetooth 1; rf rfkill1 wlan 1; rf rfkill2 bluetooth 0
+BLESSH_RFKILL="$T/rfkill" /usr/lib/blessh/unblock-bluetooth > "$T/out" 2>&1
+[ "$(cat "$T/rfkill/rfkill0/soft")" = 1 ] && [ ! -s "$T/out" ]
+check "unblock-bluetooth does nothing unless asked" $?
+BLESSH_RFKILL="$T/rfkill" BLESSH_UNBLOCK_BLUETOOTH_ON_START=no /usr/lib/blessh/unblock-bluetooth > "$T/out" 2>&1
+[ "$(cat "$T/rfkill/rfkill0/soft")" = 1 ]
+check "... nor with no" $?
+BLESSH_RFKILL="$T/rfkill" BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes /usr/lib/blessh/unblock-bluetooth > "$T/out" 2>&1
+[ "$(cat "$T/rfkill/rfkill0/soft")" = 0 ] && grep -q 'was blocked by rfkill; unblocked' "$T/out"
+check "with yes it lifts a soft block of Bluetooth and says so" $?
+[ "$(cat "$T/rfkill/rfkill1/soft")" = 1 ] && [ "$(grep -c unblocked "$T/out")" = 1 ]
+check "... and leaves other radios alone" $?
+grep -q 'ExecStartPre=+/usr/lib/blessh/unblock-bluetooth' /usr/lib/systemd/system/blessh-server.service
+check "service runs unblock-bluetooth before the server" $?
+grep -q '^BLESSH_UNBLOCK_BLUETOOTH_ON_START=no$' /usr/share/blessh/default
+check "the settings file has it, off" $?
 grep -q 'ExecStart=/usr/bin/blessh server run ' /usr/lib/systemd/system/blessh-server.service
 check "service starts the server" $?
 grep -qx 'RuntimeDirectory=sshd' /usr/lib/systemd/system/blessh-session@.service && [ ! -e /usr/lib/tmpfiles.d/blessh.conf ]

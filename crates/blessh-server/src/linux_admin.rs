@@ -11,6 +11,7 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use clap::Parser;
@@ -309,29 +310,48 @@ fn check_bluetooth_service() {
     }
 }
 
-/// Whether an adapter is usable. The rfkill state is left alone: a block
-/// is often deliberate.
-fn check_adapters() -> bool {
-    let mut usable = false;
-    let mut found = false;
-    let mut entries: Vec<_> = std::fs::read_dir("/sys/class/bluetooth")
+/// The adapters of the machine, by name.
+fn adapters() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/bluetooth")
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| !n.to_string_lossy().contains(':'))
-        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.contains(':'))
         .collect();
-    entries.sort();
-    for dir in entries {
-        found = true;
-        let hci = dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+    names.sort();
+    names
+}
+
+/// The adapter the server uses: the one set, else hci0, else the first by
+/// name, as the server chooses (`Session::default_adapter` of bluer).
+fn adapter_in_use(set: Option<&str>, names: &[String]) -> Option<String> {
+    match set {
+        Some(a) => Some(a.to_owned()),
+        None if names.iter().any(|n| n == "hci0") => Some("hci0".into()),
+        None => names.first().cloned(),
+    }
+}
+
+/// The number in an adapter's name, for the HCI socket.
+fn adapter_index(name: &str) -> Option<u16> {
+    name.strip_prefix("hci")?.parse().ok()
+}
+
+/// A line per adapter, the server's marked "in use"; whether that one is
+/// on. The rfkill state is left alone: a block is often deliberate.
+fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
+    let mut usable = false;
+    for hci in names {
+        let used = in_use == Some(hci.as_str());
+        let state = |s: &str| {
+            if used {
+                format!("{s}, in use")
+            } else {
+                s.to_owned()
+            }
+        };
+        let dir = Path::new("/sys/class/bluetooth").join(hci);
         let what = format!("Adapter {hci}");
         let rfkill = std::fs::read_dir(&dir)
             .into_iter()
@@ -348,11 +368,13 @@ fn check_adapters() -> bool {
                 .and_then(|r| std::fs::read_to_string(r.join(name)).ok())
                 .is_some_and(|v| v.trim() == "1")
         };
+        // What the server cannot use fails only for its own adapter.
+        let bad = if used { Level::Fail } else { Level::Note };
         if flag("hard") {
             check(
                 &what,
-                "blocked (hardware switch)",
-                Level::Fail,
+                &state("blocked (hardware)"),
+                bad,
                 "hardware switch or firmware",
             );
             continue;
@@ -360,8 +382,8 @@ fn check_adapters() -> bool {
         if flag("soft") {
             check(
                 &what,
-                "blocked (rfkill)",
-                Level::Fail,
+                &state("blocked (rfkill)"),
+                bad,
                 "sudo rfkill unblock bluetooth",
             );
             continue;
@@ -383,20 +405,83 @@ fn check_adapters() -> bool {
         .unwrap_or_default();
         match powered.as_str() {
             "b true" => {
-                check(&what, "on", Level::Ok, "");
-                usable = true;
+                check(&what, &state("on"), Level::Ok, "");
+                usable |= used;
             }
-            "b false" => check(&what, "off", Level::Warn, "bluetoothctl power on"),
+            "b false" => check(
+                &what,
+                &state("off"),
+                if used { Level::Warn } else { Level::Note },
+                "bluetoothctl power on",
+            ),
             _ => {
-                check(&what, "present", Level::Ok, "");
-                usable = true;
+                check(&what, &state("present"), Level::Ok, "");
+                usable |= used;
             }
         }
     }
-    if !found {
-        check("Adapter", "none found", Level::Warn, "blessh waits for one");
+    match in_use {
+        None => check("Adapter", "none found", Level::Warn, "blessh waits for one"),
+        Some(a) if !names.iter().any(|n| n == a) => check(
+            &format!("Adapter {a}"),
+            "not found",
+            Level::Fail,
+            "the adapter set for the server; it waits for it",
+        ),
+        Some(_) => {}
     }
     usable
+}
+
+/// Where `status` sends the reader when the controller is silent.
+const CONTROLLER_DOC: &str = "docs/linux.md, \"A controller that does not answer\"";
+/// How long the controller has to answer; it answers in milliseconds.
+const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Asks the controller of the server's adapter for its version: the one
+/// check here that reaches the controller itself. The kernel and
+/// bluetoothd go on reporting an adapter as on after its controller has
+/// stopped answering.
+fn check_controller(adapter: &str) {
+    let Some(index) = adapter_index(adapter) else {
+        return;
+    };
+    match blessh_ble::hci::read_local_version(index, CONTROLLER_TIMEOUT) {
+        Ok(v) => check(
+            "Controller",
+            &match v.bluetooth() {
+                Some(b) => format!("answers, Bluetooth {b}"),
+                None => format!("answers, HCI version {}", v.hci_version),
+            },
+            Level::Ok,
+            "",
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            check("Controller", "does not answer", Level::Fail, CONTROLLER_DOC)
+        }
+        Err(e) => check("Controller", "not checked", Level::Note, &e.to_string()),
+    }
+}
+
+/// A system that starts with its radios blocked (Raspberry Pi OS) keeps
+/// Bluetooth usable only through a state saved per device path; a kernel
+/// upgrade can lose it (docs/linux.md, "Bluetooth blocked at start").
+fn check_radios_at_boot(unblocks: bool) {
+    let blocked = std::fs::read_to_string("/sys/module/rfkill/parameters/default_state")
+        .is_ok_and(|v| v.trim() == "0");
+    if !blocked {
+        return;
+    }
+    if unblocks {
+        check("Radios at boot", "blocked, blessh unblocks", Level::Ok, "");
+    } else {
+        check(
+            "Radios at boot",
+            "blocked by default",
+            Level::Note,
+            "docs/linux.md, \"Bluetooth blocked at start\"",
+        );
+    }
 }
 
 /// sshd's view of the BLE configuration: whether it accepts it, and its
@@ -520,6 +605,12 @@ fn settings_line(e: &Effective) -> String {
             e.discoverable_from,
         ),
     ]
+    .into_iter()
+    .chain(
+        e.unblock
+            .then(|| format!("unblocks Bluetooth at start ({})", crate::settings::UNBLOCK)),
+    )
+    .collect::<Vec<_>>()
     .join(", ")
 }
 
@@ -569,9 +660,18 @@ fn status() -> i32 {
     check_eatt(bluez);
     let iphone = check_iphone();
     check_bluetooth_service();
-    let adapter_ok = check_adapters();
+    let names = adapters();
+    let in_use = adapter_in_use(
+        settings.as_ref().ok().and_then(|e| e.adapter.as_deref()),
+        &names,
+    );
+    let adapter_ok = check_adapters(&names, in_use.as_deref());
+    check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
     let dump = check_sshd();
     let running = check_units(adapter_ok);
+    if let (true, Some(a)) = (adapter_ok, &in_use) {
+        check_controller(a);
+    }
     check_settings(&settings);
     if settings.as_ref().is_ok_and(|e| e.discoverable) {
         check("Visible", "also in device lists", Level::Ok, "");
@@ -593,6 +693,34 @@ fn status() -> i32 {
         ),
         Ok(n) => info("Name", &format!("{n} ({})", source(name_from))),
         Err(e) => info("Name", &e),
+    }
+    if let Some(a) = &in_use {
+        // From bluetoothd, as `s "AA:BB:CC:DD:EE:FF"`; sysfs has none.
+        let address = output(
+            "timeout",
+            &[
+                "3",
+                "busctl",
+                "--system",
+                "get-property",
+                "org.bluez",
+                &format!("/org/bluez/{a}"),
+                "org.bluez.Adapter1",
+                "Address",
+            ],
+        )
+        .and_then(|v| v.split('"').nth(1).map(str::to_owned))
+        .unwrap_or_default();
+        let from = match &settings {
+            Ok(e) => source(e.adapter_from),
+            Err(_) => source(Source::Default),
+        };
+        let name = if address.is_empty() {
+            a.clone()
+        } else {
+            format!("{a} {address}")
+        };
+        info("Adapter", &format!("{name} ({from})"));
     }
     if let Ok(e) = &settings {
         info("Settings", &settings_line(e));
@@ -675,6 +803,28 @@ mod tests {
     }
 
     #[test]
+    fn the_adapter_the_server_uses() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            adapter_in_use(None, &n(&["hci0", "hci1"])).as_deref(),
+            Some("hci0")
+        );
+        assert_eq!(
+            adapter_in_use(None, &n(&["hci1", "hci2"])).as_deref(),
+            Some("hci1")
+        );
+        assert_eq!(adapter_in_use(None, &n(&[])), None);
+        // The one set is the one in use, there or not.
+        assert_eq!(
+            adapter_in_use(Some("hci3"), &n(&["hci0"])).as_deref(),
+            Some("hci3")
+        );
+        assert_eq!(adapter_index("hci0"), Some(0));
+        assert_eq!(adapter_index("hci12"), Some(12));
+        assert_eq!(adapter_index("usb0"), None);
+    }
+
+    #[test]
     fn settings_in_a_line() {
         let e = crate::linux::effective("").unwrap();
         assert_eq!(settings_line(&e), "4 sessions, L2CAP on, not discoverable");
@@ -686,6 +836,12 @@ mod tests {
             settings_line(&e),
             "1 session (BLESSH_MAX_SESSIONS), L2CAP off (--no-l2cap in BLESSH_ARGS), \
              discoverable (BLESSH_DISCOVERABLE)"
+        );
+        let e = crate::linux::effective("BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes\n").unwrap();
+        assert_eq!(
+            settings_line(&e),
+            "4 sessions, L2CAP on, not discoverable, \
+             unblocks Bluetooth at start (BLESSH_UNBLOCK_BLUETOOTH_ON_START)"
         );
     }
 
