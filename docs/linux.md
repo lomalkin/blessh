@@ -170,7 +170,9 @@ Where BLE is the way into the machine, `BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes`
 in `/etc/default/blessh` lifts a soft block each time the server starts,
 at boot too. systemd runs that step as root before the server
 (`/usr/lib/blessh/unblock-bluetooth`, a few lines of shell); the server
-itself has no privilege. It is off by default, and with it a block set
+itself has no privilege. The step takes five seconds, in which it looks
+for the block again: at boot the system restores a saved block a moment
+after the device appears. It is off by default, and with it a block set
 on purpose does not last past the next start of the server. A hardware
 block cannot be lifted.
 
