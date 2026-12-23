@@ -50,20 +50,28 @@ pub fn scan(args: ScanArgs) -> i32 {
 /// CoreBluetooth's RSSI when it has none.
 const NO_RSSI: i64 = 127;
 
-/// How long the scan waits for Bluetooth while macOS asks the user for
+/// How long a command waits for Bluetooth while macOS asks the user for
 /// the permission.
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Bluetooth for a command. When macOS has not decided yet whether blessh
+/// may use it, this waits for the user's answer to its prompt. The line
+/// about waiting stays on the terminal (output is only ever appended), so
+/// a second line says that the answer came.
+fn bluetooth() -> io::Result<Central> {
+    if corebluetooth::permission() != corebluetooth::Permission::Undecided {
+        return Central::new(BLUETOOTH_TIMEOUT);
+    }
+    eprintln!(
+        "blessh: waiting for Bluetooth permission: answer macOS's prompt on this Mac's screen"
+    );
+    let central = Central::new(PERMISSION_TIMEOUT)?;
+    eprintln!("blessh: Bluetooth is allowed now");
+    Ok(central)
+}
+
 fn scan_sync(args: &ScanArgs) -> Result<()> {
-    let timeout = if corebluetooth::permission() == corebluetooth::Permission::Undecided {
-        eprintln!(
-            "blessh: waiting for Bluetooth permission: answer macOS's prompt on this Mac's screen"
-        );
-        PERMISSION_TIMEOUT
-    } else {
-        BLUETOOTH_TIMEOUT
-    };
-    let central = Central::new(timeout)?;
+    let central = bluetooth()?;
     let mut printer = Printer::new(args.format);
     // A server is listed once its advertised name is known; those whose
     // scan response never came are listed at the end with the name
@@ -209,7 +217,7 @@ fn open(
     device: Option<String>,
     scan_timeout: Duration,
 ) -> io::Result<(Central, Found, Vec<u16>)> {
-    let central = Central::new(BLUETOOTH_TIMEOUT)?;
+    let central = bluetooth()?;
     let (found, info) = match &device {
         Some(id) => on_device(&central, id, scan_timeout)?,
         None => match connected_server(&central, target.as_deref()) {
