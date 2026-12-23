@@ -49,6 +49,9 @@ use tokio::{
 
 use crate::settings;
 
+/// Sessions at a time unless set otherwise.
+const MAX_SESSIONS: usize = 4;
+
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: BlueZ GATT server")]
 struct Args {
@@ -80,7 +83,7 @@ struct Args {
     host_key: PathBuf,
     /// Most sessions at a time over all transports (the session socket's
     /// MaxConnections should allow as many).
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = MAX_SESSIONS)]
     max_sessions: usize,
     /// Do not offer an L2CAP channel: clients use the GATT stream only.
     #[arg(long)]
@@ -379,11 +382,12 @@ pub(crate) fn effective(file: &str) -> Result<Effective, String> {
         settings::ADAPTER,
         vars.adapter.is_some(),
     );
+    // The settings file names the default; that is not a setting made.
     let max_sessions_from = from(
         "max_sessions",
         "--max-sessions",
         settings::MAX_SESSIONS,
-        vars.max_sessions.is_some(),
+        vars.max_sessions.is_some_and(|n| n != MAX_SESSIONS),
     );
     let l2cap_from = from(
         "no_l2cap",
@@ -1458,6 +1462,27 @@ mod tests {
         );
         assert!(e.unknown.is_empty());
         assert_eq!(effective("").unwrap().max_sessions, 4);
+    }
+
+    #[test]
+    fn the_file_of_the_package_sets_nothing() {
+        let e = effective(include_str!("../../../packaging/linux/default")).unwrap();
+        assert_eq!(
+            e,
+            Effective {
+                name: None,
+                name_from: Source::Default,
+                adapter: None,
+                adapter_from: Source::Default,
+                max_sessions: MAX_SESSIONS,
+                max_sessions_from: Source::Default,
+                l2cap: true,
+                l2cap_from: Source::Default,
+                discoverable: false,
+                discoverable_from: Source::Default,
+                unknown: Vec::new(),
+            }
+        );
     }
 
     #[test]
