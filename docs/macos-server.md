@@ -33,7 +33,8 @@ later, iOS.
    system's `sshd -i -f /etc/blessh/sshd_config` for every connection to
    127.0.0.1 port 22022, and that configuration, which includes
    `/etc/ssh/sshd_config`. It creates the host keys if Remote Login was
-   never on, and removes what the 0.1 tarball installed.
+   never on, and removes what a build from before the first release
+   installed.
 3. Starts the server as the Homebrew service `blessh` (`brew services
    start blessh`), which runs `blessh server run` at every login.
 
@@ -125,7 +126,8 @@ configuration.
 * **Code that root runs must not be writable by the user.** A LaunchDaemon
   that executes a binary from the Homebrew prefix gives root to every
   process of that user. This rules out a root helper of our own (the
-  `org.blessh.session` daemon of the 0.1 tarball) once blessh comes from
+  `org.blessh.session` daemon of the builds before the first release) once
+  blessh comes from
   Homebrew.
 * **sshd on macOS needs a TCP client.** Its BSM audit session needs a
   client address; over a pipe or a Unix socket the session fails
@@ -221,8 +223,8 @@ without `Wait`) that runs `/usr/sbin/sshd -i -f /etc/blessh/sshd_config`:
   tests.
 
 With blessh 0.2.0 on the same Mac: BLE sessions from Linux clients
-through the job, `enable` run again without asking for sudo, the 0.1
-setup replaced, and a reinstall of the formula after which the server
+through the job, `enable` run again without asking for sudo, the setup
+of an earlier build replaced, and a reinstall of the formula after which the server
 restarted itself once idle. Not checked yet: a reboot, Remote Login off.
 
 ### Why TCP

@@ -64,4 +64,4 @@ reporting a problem: [CONTRIBUTING.md](../CONTRIBUTING.md).
 | [SECURITY.md](SECURITY.md) | Recommendations, threat model, findings |
 | [testing.md](testing.md) | How to test on real hardware |
 | [hardware.md](hardware.md) | The machines blessh was checked on, the release each was last checked with, what to know about each; a row is added or updated when a device or system is checked |
-| `releases/` | Release notes, `<tag>.md` (for example `blessh-v0.1.3.md`): what users must know when upgrading; the release job puts it before the commit list |
+| `releases/` | Release notes, `<tag>.md` (for example `blessh-v0.3.3.md`): what users must know when upgrading; the release job puts it before the commit list |
