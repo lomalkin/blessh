@@ -140,6 +140,18 @@ Without an entry, `rsync -av --partial -e blessh ./site/ alice@my-pi:site/`
 works as well. BLE is slow, tens of KB/s at best: fine for a terminal and
 small files.
 
+A board without a network can go out through the machine blessh runs on:
+`-R` gives the board a SOCKS proxy that leads there.
+
+```
+blessh -R 1080 alice@my-pi
+# then, in that session on the board:
+curl --socks5-hostname localhost:1080 -O https://example.com/firmware.bin
+```
+
+More of this kind, the board's network from the client (`-D`) and a jump
+through the board (`ssh -J`): [docs/client.md](docs/client.md#ports-and-proxies).
+
 More: [docs/client.md](docs/client.md).
 
 # Settings
