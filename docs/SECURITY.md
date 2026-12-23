@@ -78,7 +78,7 @@ public key, to log its fingerprint.
 |---|---|---|---|
 | S-1 | Medium | Fixed before the first release | Journal entries could be forged through CLOSE messages |
 | S-2 | Medium | Documented, `blessh server status` warns (BlueZ < 5.76) | Other BLE devices can inject into or observe the active session |
-| S-3 | Medium | Partly mitigated, rest accepted | One client can occupy the only session slot |
+| S-3 | Medium | Partly mitigated, rest accepted | One device can occupy every session slot |
 | S-4 | Medium | Accepted; public keys only are recommended | Password guessing over BLE is not rate limited by source |
 | S-5 | Low | Fixed before the first release | A compromised daemon controls all of BlueZ over D-Bus |
 | S-6 | Low | Superseded: system policy | Unix socket forwarding was allowed |
@@ -132,25 +132,28 @@ with this documentation.
 
 ### S-3 Session slot occupation
 
-v1 serves one client. A nearby device can keep the slot: up to 10 s for
-the BleStream handshake (5 s if it opens only one characteristic), then up
-to sshd's `LoginGraceTime` before authenticating, and repeat. The
-handshake limit was cut from 20 s to 10 s; `LoginGraceTime` is the
-system's (120 s by default, see S-11).
+The server takes a limited number of sessions at a time, counted over all
+clients: 4 by default (`BLESSH_MAX_SESSIONS`), one of them at most over
+the GATT stream. A nearby device can keep every slot: it opens that many
+channels, each stays up to sshd's `LoginGraceTime` (the system's, 120 s by
+default, see S-11) without authenticating, and it repeats. On the GATT
+stream it has up to 10 s more for the BleStream handshake (5 s if it
+opens only one characteristic).
 
-Accepted. Several sessions at once need BlueZ 5.69 or later, and letting a
-new client push out one that has not authenticated yet lets a stranger
-break the owner's login just as well. Neither removes the problem, so v1
-keeps one slot; the effect is a denial of service within radio range, not
+Accepted. A limit per device is weak, since a device chooses its address,
+and letting a new client push out one that has not authenticated yet lets
+a stranger break the owner's login just as well. Neither removes the
+problem; the effect is a denial of service within radio range, not
 access.
 
 ### S-4 Password guessing
 
 sshd sees no source address for BLE sessions, so per-source penalties do
 not apply. The system's `MaxAuthTries` per connection (6 by default), the
-session slot (one connection at a time, `LoginGraceTime`) and
+session limit (4 connections at a time by default, `LoginGraceTime`) and
 PAM (e.g. `pam_faillock`, if configured) are the limits. Guessing over BLE
-is slower than over the network: one connection at a time at a few kB/s.
+is slower than over the network: a few connections at a time at a few
+KB/s.
 BLE addresses of phones rotate, so a per-address limit in the daemon is
 weak, and a global limit on new sessions would let a stranger lock out the
 owner.
