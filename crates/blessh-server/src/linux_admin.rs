@@ -441,10 +441,10 @@ const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 /// Asks the controller of the server's adapter for its version: the one
 /// check here that reaches the controller itself. The kernel and
 /// bluetoothd go on reporting an adapter as on after its controller has
-/// stopped answering.
-fn check_controller(adapter: &str) {
+/// stopped answering. False when it did not answer.
+fn check_controller(adapter: &str) -> bool {
     let Some(index) = adapter_index(adapter) else {
-        return;
+        return true;
     };
     match blessh_ble::hci::read_local_version(index, CONTROLLER_TIMEOUT) {
         Ok(v) => check(
@@ -457,10 +457,12 @@ fn check_controller(adapter: &str) {
             "",
         ),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-            check("Controller", "does not answer", Level::Fail, CONTROLLER_DOC)
+            check("Controller", "does not answer", Level::Fail, CONTROLLER_DOC);
+            return false;
         }
         Err(e) => check("Controller", "not checked", Level::Note, &e.to_string()),
     }
+    true
 }
 
 /// A system that starts with its radios blocked (Raspberry Pi OS) keeps
@@ -669,9 +671,10 @@ fn status() -> i32 {
     check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
     let dump = check_sshd();
     let running = check_units(adapter_ok);
-    if let (true, Some(a)) = (adapter_ok, &in_use) {
-        check_controller(a);
-    }
+    let answers = match (adapter_ok, &in_use) {
+        (true, Some(a)) => check_controller(a),
+        _ => true,
+    };
     check_settings(&settings);
     if settings.as_ref().is_ok_and(|e| e.discoverable) {
         check("Visible", "also in device lists", Level::Ok, "");
@@ -740,7 +743,7 @@ fn status() -> i32 {
     if iphone {
         info("iPhone", IPHONE_DOC);
     }
-    if running {
+    if running && answers {
         0
     } else {
         3

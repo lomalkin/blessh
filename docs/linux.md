@@ -192,6 +192,9 @@ its version, the one check that reaches the controller itself:
   Controller          does not answer            FAIL
 ```
 
+`blessh server status` ends with status 0 when the server runs and its
+controller answers, and with 3 otherwise, so a script can act on it.
+
 blessh does not reset a controller: that belongs to the system, and to
 whoever looks after its hardware. On the boards tested here a reboot
 brought the controller back, and nothing less did.
