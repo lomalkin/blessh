@@ -385,3 +385,28 @@ pub fn link_end_reason(e: &io::Error) -> &'static str {
         _ => "channel error",
     }
 }
+
+/// Why an adapter is off, with the command that fixes it.
+pub fn power_hint(adapter: &str) -> String {
+    let rfkill = std::fs::read_dir(format!("/sys/class/bluetooth/{adapter}"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("rfkill"))
+        .map(|e| e.path());
+    let flag = |name: &str| {
+        rfkill
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p.join(name)).ok())
+            .is_some_and(|v| v.trim() == "1")
+    };
+    if flag("hard") {
+        "it is blocked by a hardware switch or the firmware (rfkill hard block)".into()
+    } else if flag("soft") {
+        "it is blocked by rfkill; unblock it with `sudo rfkill unblock bluetooth` \
+         (on a desktop, its Bluetooth settings may block it again at login)"
+            .into()
+    } else {
+        "switch it on with `bluetoothctl power on`".into()
+    }
+}

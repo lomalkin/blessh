@@ -83,16 +83,65 @@ fn run(f: impl Future<Output = Result<i32>>) -> i32 {
     code
 }
 
-async fn adapter(name: Option<&str>) -> Result<Adapter> {
+/// Names the Bluetooth adapter for the scan and the proxy alike, the list's
+/// own scan included; `--adapter` wins.
+const ADAPTER_ENV: &str = "BLESSH_ADAPTER";
+
+/// The adapter asked for: the option, else the variable; empty is not set.
+fn adapter_name(flag: Option<&str>, var: Option<String>) -> Option<String> {
+    flag.map(str::to_owned)
+        .filter(|n| !n.is_empty())
+        .or(var.filter(|n| !n.is_empty()))
+}
+
+async fn adapter(flag: Option<&str>) -> Result<Adapter> {
+    let chosen = adapter_name(flag, std::env::var(ADAPTER_ENV).ok());
     let session = bluer::Session::new().await?;
-    let adapter = match name {
-        Some(n) => session.adapter(n)?,
+    let mut names = session.adapter_names().await?;
+    names.sort();
+    let adapter = match chosen.as_deref() {
+        Some(n) if names.iter().any(|a| a == n) => session.adapter(n)?,
+        Some(n) => return Err(no_adapter(Some(n), &names).into()),
+        None if names.is_empty() => return Err(no_adapter(None, &names).into()),
         None => session.default_adapter().await?,
     };
     if !adapter.is_powered().await? {
-        return Err(format!("adapter {} is powered off", adapter.name()).into());
+        let others: Vec<String> = names.into_iter().filter(|n| n != adapter.name()).collect();
+        return Err(adapter_off(
+            adapter.name(),
+            &blessh_ble::bluez::power_hint(adapter.name()),
+            &others,
+        )
+        .into());
     }
     Ok(adapter)
+}
+
+/// The message for an adapter that is not there.
+fn no_adapter(asked: Option<&str>, names: &[String]) -> String {
+    match (asked, names.is_empty()) {
+        (Some(n), false) => format!(
+            "no Bluetooth adapter {n}; this machine has {}",
+            names.join(", ")
+        ),
+        (Some(n), true) => {
+            format!("no Bluetooth adapter {n}; this machine has no Bluetooth adapter")
+        }
+        (None, _) => "this machine has no Bluetooth adapter".into(),
+    }
+}
+
+/// The message for an adapter that is off: why, what switches it on, and
+/// the other adapters of the machine.
+fn adapter_off(name: &str, hint: &str, others: &[String]) -> String {
+    let mut msg = format!("Bluetooth adapter {name} is off: {hint}");
+    if !others.is_empty() {
+        msg.push_str(&format!(
+            "\nother adapters: {}; choose one with --adapter or {ADAPTER_ENV}",
+            others.join(", ")
+        ));
+    }
+    msg
 }
 
 async fn scan_async(args: ScanArgs) -> Result<i32> {
@@ -1002,7 +1051,50 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{eatt_channels, is_candidate};
+    use super::{adapter_name, adapter_off, eatt_channels, is_candidate, no_adapter};
+
+    #[test]
+    fn the_adapter_option_wins_over_the_variable() {
+        let var = |v: &str| Some(v.to_owned());
+        assert_eq!(adapter_name(None, None), None);
+        assert_eq!(adapter_name(None, var("hci1")).as_deref(), Some("hci1"));
+        assert_eq!(
+            adapter_name(Some("hci2"), var("hci1")).as_deref(),
+            Some("hci2")
+        );
+        assert_eq!(adapter_name(None, var("")), None);
+        assert_eq!(adapter_name(Some(""), var("hci1")).as_deref(), Some("hci1"));
+    }
+
+    #[test]
+    fn a_missing_adapter_is_named_with_those_present() {
+        let names = ["hci0".to_owned(), "hci1".to_owned()];
+        assert_eq!(
+            no_adapter(Some("hci5"), &names),
+            "no Bluetooth adapter hci5; this machine has hci0, hci1"
+        );
+        assert_eq!(
+            no_adapter(Some("hci5"), &[]),
+            "no Bluetooth adapter hci5; this machine has no Bluetooth adapter"
+        );
+        assert_eq!(
+            no_adapter(None, &[]),
+            "this machine has no Bluetooth adapter"
+        );
+    }
+
+    #[test]
+    fn an_adapter_that_is_off_says_why_and_names_the_others() {
+        assert_eq!(
+            adapter_off("hci0", "switch it on with `bluetoothctl power on`", &[]),
+            "Bluetooth adapter hci0 is off: switch it on with `bluetoothctl power on`"
+        );
+        assert_eq!(
+            adapter_off("hci0", "why", &["hci1".to_owned()]),
+            "Bluetooth adapter hci0 is off: why\n\
+             other adapters: hci1; choose one with --adapter or BLESSH_ADAPTER"
+        );
+    }
 
     #[test]
     fn candidates() {

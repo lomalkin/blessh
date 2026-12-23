@@ -33,8 +33,9 @@ Without a server, blessh lists the servers in range on a terminal and
 connects to the one whose key you press (1-9, then a-z); 0, q or Esc
 quits. Without a terminal, `blessh` alone is `blessh scan`.
 
-Environment: BLESSH_PROXY_ARGS adds options to `blessh proxy` (for example
-`--adapter hci1` or `--gatt`).
+Environment: BLESSH_ADAPTER names the Bluetooth adapter to use (Linux, for
+example hci1); BLESSH_PROXY_ARGS adds options to `blessh proxy` (for
+example `--gatt`).
 
 `blessh server` serves this machine over BLE; `blessh server --help` says
 how. To reach a host named scan, proxy or server, give a user
@@ -54,7 +55,7 @@ pub enum Cmd {
 
 #[derive(Args, Debug, Clone)]
 pub struct ScanArgs {
-    /// Bluetooth adapter to use.
+    /// Bluetooth adapter to use (Linux); BLESSH_ADAPTER sets it too.
     #[arg(long)]
     pub adapter: Option<String>,
     /// Seconds to scan; 0 scans until stopped.
@@ -85,7 +86,7 @@ pub struct ProxyArgs {
     /// server's INFO names it `target`.
     #[arg(long, value_name = "ID")]
     pub device: Option<String>,
-    /// Bluetooth adapter to use.
+    /// Bluetooth adapter to use (Linux); BLESSH_ADAPTER sets it too.
     #[arg(long)]
     pub adapter: Option<String>,
     /// Seconds to scan for the server.
