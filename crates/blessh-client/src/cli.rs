@@ -256,6 +256,40 @@ pub fn with_server(args: &[String], server: &str) -> Vec<String> {
     args
 }
 
+/// Whether the arguments say who logs in: a destination with `user@`,
+/// `-l user` or `-o User=user`.
+pub fn names_user(args: &[String]) -> bool {
+    if sets_option(args, "User") {
+        return true;
+    }
+    let (end, dest) = match destination(args) {
+        Some((end, dest)) => (end, Some(dest)),
+        None => (args.len(), None),
+    };
+    if dest.is_some_and(|d| args[d].contains('@')) {
+        return true;
+    }
+    // `-l`, alone or after flags without a value (`-vl alice`, `-lalice`).
+    let mut i = 0;
+    while i < end {
+        let flags = args[i].strip_prefix('-').unwrap_or_default();
+        let mut chars = flags.chars();
+        while let Some(c) = chars.next() {
+            if c == 'l' {
+                return true;
+            }
+            if SSH_OPTIONS_WITH_VALUE.contains(&c) {
+                if chars.as_str().is_empty() {
+                    i += 1;
+                }
+                break;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Runs ssh with a ProxyCommand through this program; returns only on
 /// error. With `device`, the proxy connects to that device and checks that
 /// it is the server named in the arguments.
@@ -374,6 +408,23 @@ mod tests {
             v(&["-l", "alice", "pi"])
         );
         assert_eq!(with_server(&v(&[]), "pi"), v(&["pi"]));
+    }
+
+    #[test]
+    fn sees_a_user_in_the_arguments() {
+        assert!(names_user(&v(&["alice@"])));
+        assert!(names_user(&v(&["-p", "22", "alice@", "uname"])));
+        assert!(names_user(&v(&["-l", "alice"])));
+        assert!(names_user(&v(&["-lalice"])));
+        assert!(names_user(&v(&["-vl", "alice"])));
+        assert!(names_user(&v(&["-o", "User=alice"])));
+        assert!(names_user(&v(&["-oUser=alice"])));
+        assert!(!names_user(&v(&[])));
+        assert!(!names_user(&v(&["-p", "22"])));
+        assert!(!names_user(&v(&["-L", "8080:localhost:80"])));
+        // The value of another option is not `-l`.
+        assert!(!names_user(&v(&["-i", "-l"])));
+        assert!(!names_user(&v(&["-o", "UserKnownHostsFile=x"])));
     }
 
     #[test]

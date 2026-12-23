@@ -71,11 +71,19 @@ Scanning for blessh servers · 1-9 a-z connect · 0 q Esc quit
  2  garage-pi                      ▂▄▆   -67 dBm  AA:BB:CC:00:00:02
  3  my-pi                          ▂▄    -74 dBm  AA:BB:CC:00:00:03  same name as 1
 → garage-pi
+login as [alice]: pi
+Tip: the user can be given at once, for example: blessh pi@garage-pi
 ```
 
 * Keys `1` to `9`, then `a` to `z` without `q`, select rows; a row keeps
   its key, and rows are only added, never redrawn. `0`, `q`, Esc and
   Ctrl-C quit. Nothing else selects, Enter included.
+* When the command names no user, the list asks who logs in once the
+  server is chosen. Enter takes the name in brackets, which is the one
+  ssh would use for that server. There is no question when the user is
+  given (`blessh alice@`, `-l alice`, `-o User=alice`), or when
+  `~/.ssh/config` sets a `User` of its own for the server. `blessh` with
+  a server (`blessh my-pi`) never asks, as `ssh my-pi` does not.
 * The signal is the strength of the first advertisement heard, in dBm and
   as four bars (`####` without a UTF-8 locale); colours only on a terminal
   and without `NO_COLOR`.

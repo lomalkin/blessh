@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs a command on a pseudo-terminal and, once a row of blessh's list
-names SERVER, presses that row's key; prints everything the command wrote
-and exits with its code.
+names SERVER, presses that row's key, and answers the question about the
+user with Enter (the default); prints everything the command wrote and
+exits with its code.
 
 Usage: pick-drive.py SERVER COMMAND [ARG...]
 """
@@ -22,6 +23,7 @@ if pid == 0:
 row = re.compile(rb"^ *([1-9a-z]) +" + re.escape(server) + rb" ", re.M)
 out = b""
 pressed = False
+answered = False
 end = time.monotonic() + 120
 while time.monotonic() < end:
     ready, _, _ = select.select([fd], [], [], 0.5)
@@ -39,6 +41,9 @@ while time.monotonic() < end:
         if m:
             os.write(fd, m.group(1))
             pressed = True
+    elif not answered and b"login as [" in out:
+        os.write(fd, b"\n")
+        answered = True
 
 if not pressed:
     os.kill(pid, 15)
