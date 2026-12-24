@@ -185,11 +185,12 @@ fn bluetoothd_args() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A keyword's value in `sshd -T` output.
+/// A keyword's value in `sshd -T` output. The keywords are in lower case
+/// up to OpenSSH 10.5 and as they are spelt in sshd_config from 10.6 on.
 fn sshd_value<'a>(dump: &'a str, key: &str) -> Option<&'a str> {
     dump.lines().find_map(|l| {
         let (k, v) = l.split_once(' ')?;
-        (k == key).then_some(v)
+        k.eq_ignore_ascii_case(key).then_some(v)
     })
 }
 
@@ -859,6 +860,14 @@ mod tests {
         assert_eq!(
             policy("permitrootlogin no\nkbdinteractiveauthentication yes\n"),
             "as network SSH: passwords yes, root no"
+        );
+        // OpenSSH 10.6 prints the keywords as sshd_config spells them.
+        assert_eq!(
+            policy(
+                "PermitRootLogin prohibit-password\nPasswordAuthentication yes\n\
+                 KbdInteractiveAuthentication no\nAllowGroups ssh\n"
+            ),
+            "as network SSH: passwords yes, root prohibit-password, AllowGroups ssh"
         );
     }
 }
