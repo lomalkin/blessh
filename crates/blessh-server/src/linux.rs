@@ -799,7 +799,9 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     if on {
                         info!("adapter {} is on again, advertising again", adapter.name());
                     } else {
-                        warn!("adapter {} was switched off; waiting for it", adapter.name());
+                        // BlueZ says the same when somebody switched it off and
+                        // when the kernel took it down after a controller error.
+                        warn!("adapter {} is off; waiting for it", adapter.name());
                     }
                 }
                 Some(_) => {}

@@ -193,18 +193,25 @@ its version, the one check that reaches the controller itself:
 
 ```
   Controller          answers, Bluetooth 5.0     OK
-  Controller          does not answer            FAIL
+  Controller          does not answer            FAIL  reboot (docs/linux.md, the controller)
 ```
 
-`blessh server status` ends with status 3 when the server does not run
-or its controller does not answer, and with 0 otherwise, so a script can
-act on it.
-
 A controller can also fail outright: the kernel log has `hardware error`,
-the kernel takes the adapter down, and status shows `Adapter hci0  off`
-with the server waiting for it. `bluetoothctl power on` does not bring
-such an adapter back. Status ends with 0 in that state, as it does for
-any adapter that is off or blocked while the server waits.
+the kernel takes the adapter down, and status shows the adapter as off
+with the server waiting for it:
+
+```
+  Adapter hci0        off, in use                WARN  bluetoothctl power on; if it fails: reboot
+```
+
+Status cannot tell that from an adapter somebody switched off, so the
+hint has both steps: `bluetoothctl power on` does not bring an adapter
+back after such a failure.
+
+`blessh server status` ends with status 0 when a client can connect, and
+with 3 when the server is not serving, whatever the reason: it is not
+running, its adapter is off, blocked or missing, or the controller does
+not answer. A script can act on that.
 
 blessh does not reset a controller: that belongs to the system, and to
 whoever looks after its hardware. On the boards tested here a reboot

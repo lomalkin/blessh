@@ -413,7 +413,7 @@ fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
                 &what,
                 &state("off"),
                 if used { Level::Warn } else { Level::Note },
-                "bluetoothctl power on",
+                ADAPTER_OFF,
             ),
             _ => {
                 check(&what, &state("present"), Level::Ok, "");
@@ -427,15 +427,21 @@ fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
             &format!("Adapter {a}"),
             "not found",
             Level::Fail,
-            "the adapter set for the server; it waits for it",
+            ADAPTER_MISSING,
         ),
         Some(_) => {}
     }
     usable
 }
 
-/// Where `status` sends the reader when the controller is silent.
-const CONTROLLER_DOC: &str = "docs/linux.md, \"A controller that does not answer\"";
+/// What to do about an adapter that is off and not blocked. Status does
+/// not know why it is off: switched off, or taken down by the kernel
+/// after its controller failed, where switching it on fails.
+const ADAPTER_OFF: &str = "bluetoothctl power on; if it fails: reboot";
+/// For the adapter the settings name when the machine does not have it.
+const ADAPTER_MISSING: &str = "set for the server, which waits for it";
+/// What to do when the controller is silent, and where it is explained.
+const CONTROLLER_SILENT: &str = "reboot (docs/linux.md, the controller)";
 /// How long the controller has to answer; it answers in milliseconds.
 const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -458,10 +464,23 @@ fn check_controller(adapter: &str) -> bool {
             "",
         ),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-            check("Controller", "does not answer", Level::Fail, CONTROLLER_DOC);
+            check(
+                "Controller",
+                "does not answer",
+                Level::Fail,
+                CONTROLLER_SILENT,
+            );
             return false;
         }
-        Err(e) => check("Controller", "not checked", Level::Note, &e.to_string()),
+        Err(e) => check(
+            "Controller",
+            "not checked",
+            Level::Note,
+            &match e.raw_os_error() {
+                Some(n) => format!("cannot ask it (os error {n})"),
+                None => "cannot ask it".into(),
+            },
+        ),
     }
     true
 }
@@ -744,7 +763,14 @@ fn status() -> i32 {
     if iphone {
         info("iPhone", IPHONE_DOC);
     }
-    if running && answers {
+    exit_status(running, adapter_ok, answers)
+}
+
+/// What `status` ends with: 0 when a client can connect, 3 when the
+/// server is not serving, whatever the reason: its units are not running,
+/// its adapter is off, blocked or missing, or the controller is silent.
+fn exit_status(running: bool, adapter_ok: bool, answers: bool) -> i32 {
+    if running && adapter_ok && answers {
         0
     } else {
         3
@@ -847,6 +873,28 @@ mod tests {
             "4 sessions, L2CAP on, not discoverable, \
              unblocks Bluetooth at start (BLESSH_UNBLOCK_BLUETOOTH_ON_START)"
         );
+    }
+
+    #[test]
+    fn status_ends_with_3_unless_a_client_can_connect() {
+        assert_eq!(exit_status(true, true, true), 0);
+        // Units down; adapter off, blocked or missing; controller silent.
+        assert_eq!(exit_status(false, true, true), 3);
+        assert_eq!(exit_status(true, false, true), 3);
+        assert_eq!(exit_status(true, true, false), 3);
+    }
+
+    #[test]
+    fn hints_leave_room_in_a_line_of_100_columns() {
+        // A check line gives its hint 45 columns.
+        for hint in [
+            ADAPTER_OFF,
+            ADAPTER_MISSING,
+            CONTROLLER_SILENT,
+            "cannot ask it (os error 97)",
+        ] {
+            assert!(hint.len() <= 45, "{hint}");
+        }
     }
 
     #[test]
