@@ -27,7 +27,7 @@ check() {
     fi
 }
 # Effective value of an sshd keyword for BLE sessions.
-ble() { /usr/sbin/sshd -T -f /etc/blessh/sshd_config | awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }'; }
+ble() { /usr/sbin/sshd -T -f /etc/blessh/sshd_config | awk -v k="$1" 'tolower($1) == k { $1 = ""; sub(/^ /, ""); print; exit }'; }
 installed() { dpkg-query -W -f '${Status}' blessh 2> /dev/null | grep -q 'ok installed'; }
 
 export DEBIAN_FRONTEND=noninteractive

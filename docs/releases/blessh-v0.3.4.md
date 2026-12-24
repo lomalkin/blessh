@@ -31,6 +31,9 @@ more about the Bluetooth adapter under it.
   does not exist is named, with those the machine has. `BLESSH_ADAPTER`
   chooses the adapter for the list, for `blessh scan` and for the
   connection alike.
+* `blessh server status` on Linux reads the login policy with OpenSSH
+  10.6 as well, which prints sshd's settings with capital letters; it
+  would have shown "passwords no" there whatever the setting.
 * Homebrew: the text shown after installation is up to date.
 * Documentation: "How it works" in the README, with a diagram; known
   limits of the client in `docs/client.md`; `docs/hardware.md` is a short
