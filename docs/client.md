@@ -203,6 +203,14 @@ BLE link; the last `blessh` to exit disconnects it.
   works.
 * Typing can wait a few seconds while another session on the same link
   uploads.
+* On Linux a scan on the client machine can end a running session about
+  30 s later, when the server keeps advertising while connected
+  (Raspberry Pi boards do): another `blessh` looking for a server,
+  `bluetoothctl scan on`, a desktop's Bluetooth settings. bluetoothd
+  drops a device it did not connect itself 30 s after a scan last saw
+  it. `TemporaryTimeout = 0` in the `[General]` section of
+  `/etc/bluetooth/main.conf`, then `sudo systemctl restart bluetooth`,
+  stops that; blessh does not change this file.
 
 ## Linux
 
