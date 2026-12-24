@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" role="img" aria-labelledby="scheme-title">
+<style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .machine { fill: #181b21; stroke: #2a2f37; }
+    .where { font-size: 12px; letter-spacing: 0.08em; fill: #9aa2ae; }
+    .sys { fill: #0d1117; stroke: #e6e8eb; stroke-width: 1.5; }
+    .own { fill: #6ea8ff; }
+    .node { font: 600 16px ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; text-anchor: middle; fill: #e6e8eb; }
+    .node.on { fill: #0d1117; }
+    .flow { stroke: #9aa2ae; stroke-width: 1.5; }
+    .radio { stroke: #6ea8ff; stroke-width: 2.5; stroke-dasharray: 2 7; stroke-linecap: round; }
+    .head { fill: #9aa2ae; }
+    .session { fill: none; stroke: #1f9d55; stroke-width: 1.5; stroke-dasharray: 6 5; }
+    .head-s { fill: #1f9d55; }
+    .term { fill: #07090c; }
+    .typed { font: 15px ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; fill: #e6e8eb; }
+    .dim { fill: #8a93a0; }
+    .label { font-size: 13.5px; fill: #9aa2ae; }
+    .label.mid { text-anchor: middle; }
+    .label.strong { fill: #6ea8ff; font-weight: 700; }
+    .session-label { fill: #1f9d55; font-weight: 600; }
+  </style>
+  <title id="scheme-title">You type blessh alice@my-pi. blessh runs the system ssh, and ssh runs blessh proxy as its ProxyCommand. The proxy carries the SSH stream over a Bluetooth LE channel to the blessh server on the device, which starts the system sshd for the session. The SSH session runs end to end between ssh and sshd.</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="head"/></marker>
+  </defs>
+
+  <rect class="machine" x="20" y="24" width="410" height="226" rx="12"/>
+  <text class="where" x="40" y="50">YOUR COMPUTER · CLIENT</text>
+  <rect class="machine" x="580" y="24" width="360" height="226" rx="12"/>
+  <text class="where" x="600" y="50">A DEVICE NEARBY · SERVER</text>
+
+  <rect class="term" x="40" y="68" width="230" height="40" rx="7"/>
+  <text class="typed" x="56" y="94"><tspan class="dim">$ </tspan>blessh alice@my-pi</text>
+  <line class="flow" x1="90" y1="108" x2="90" y2="150" marker-end="url(#arrow)"/>
+  <text class="label" x="102" y="134">runs</text>
+
+  <rect class="sys" x="40" y="152" width="100" height="44" rx="7"/>
+  <text class="node" x="90" y="180">ssh</text>
+  <line class="flow" x1="140" y1="174" x2="258" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="label mid" x="199" y="164">ProxyCommand</text>
+  <rect class="own" x="260" y="152" width="150" height="44" rx="7"/>
+  <text class="node on" x="335" y="180">blessh proxy</text>
+
+  <line class="radio" x1="410" y1="174" x2="598" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="label mid strong" x="505" y="160">Bluetooth LE</text>
+  <text class="label mid" x="505" y="196">L2CAP channel</text>
+  <text class="label mid" x="505" y="214">GATT as fallback</text>
+
+  <rect class="own" x="600" y="152" width="160" height="44" rx="7"/>
+  <text class="node on" x="680" y="180">blessh server</text>
+  <line class="flow" x1="760" y1="174" x2="818" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="label mid" x="789" y="164">starts</text>
+  <rect class="sys" x="820" y="152" width="100" height="44" rx="7"/>
+  <text class="node" x="870" y="180">sshd</text>
+
+  <path class="session" d="M90 198V292H870V198" marker-start="url(#arrow-s)" marker-end="url(#arrow-s)"/>
+  <defs><marker id="arrow-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="head-s"/></marker></defs>
+  <text class="label mid session-label" x="480" y="282">one SSH session, end to end: encrypted and authenticated by SSH</text>
+  <text class="label mid" x="480" y="316">the system's own ssh and sshd, with your keys and settings</text>
+</svg>

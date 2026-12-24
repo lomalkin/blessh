@@ -4,7 +4,8 @@ Installed clients (ConnectBot blessh on Android, blessh on Linux, later
 macOS, iOS and web clients) must keep working with newer servers, and the
 other way round, and so must other implementations. The specification is
 [protocol.md](protocol.md); this page lists what a change must not break,
-and how the protocol grows.
+and how the protocol grows. It holds from blessh 0.2.0, the first release
+under this name; what came before is not counted.
 
 ## Kept stable
 
@@ -36,8 +37,9 @@ and how the protocol grows.
 
 ## How the protocol grows
 
-* **INFO keys** may be added; `proto` and `name` stay. Added so far: `mtu`
-  (ble-term 0.1.3), `busy` (0.2.3), `psm` and `chan` (blessh 0.1).
+* **INFO keys** may be added; `proto` and `name` stay. `mtu`, `busy`,
+  `psm`, `chan` and `gatt` have been there since 0.2.0; none was added
+  since.
 * **Channels** may be added to the `psm` list or reordered; clients try
   them in order and must accept any number.
 * **Characteristics** may be added; existing UUIDs and properties stay.

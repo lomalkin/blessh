@@ -11,6 +11,19 @@ Linux and macOS. Website: [blessh.org](https://blessh.org).
 
 ![blessh lists the servers in range; a key press opens an SSH session on a Raspberry Pi](docs/demo/blessh.gif)
 
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg">
+  <img src="docs/how-it-works.svg" alt="blessh runs the system ssh; ssh runs blessh proxy as its ProxyCommand; the proxy carries the SSH stream over Bluetooth LE to the blessh server on the device, which starts the system sshd">
+</picture>
+
+`blessh alice@my-pi` runs the system `ssh` with `blessh proxy` as its
+ProxyCommand. The proxy carries the SSH stream over Bluetooth LE (an L2CAP
+channel, GATT as the fallback) to the blessh server on the device, which
+starts the system `sshd` for the session. The SSH session runs end to end
+between `ssh` and `sshd`, with your keys and settings.
+
 ## Principles
 
 * **No pairing.** The BLE link is neither paired nor encrypted; SSH does

@@ -145,6 +145,10 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
   rfkill state.
 * A system that starts with its radios blocked can lose Bluetooth at a
   kernel upgrade: [Bluetooth blocked at start](#bluetooth-blocked-at-start).
+* On a controller with extended advertising (`MaxAdvLen` above 31 in
+  `busctl introspect org.bluez /org/bluez/hci0`) the server takes one
+  client device at a time: the kernel does not advertise again while a
+  client is connected. Several sessions from one device work.
 
 `blessh-server.service` starts with `bluetooth.target` and, for boots where
 that target does not come up (a systemd soft-reboot, where the adapter is

@@ -74,7 +74,7 @@ has L2CAP, the channel is used, otherwise the GATT stream. `blessh proxy
 
 Rejected alternatives and why: BR/EDR PAN and RFCOMM need classic pairing
 or MFi on iOS; IPSP/6LoWPAN exists on Linux only; a custom VPN over BLE
-doubles the stack. Details in [research/](research/).
+doubles the stack.
 
 ## Components
 
@@ -151,19 +151,6 @@ feature works unchanged.
   sshd logs too.
 * Phones use resolvable private addresses: the address identifies a
   connection, not a device.
-
-## Verified so far
-
-With two virtual controllers (btvirt) on Linux 6.17 and BlueZ 5.72: an
-unprivileged L2CAP listener with a dynamic PSM; connects on a fresh link
-both directly through the kernel and after bluetoothd's `Device.Connect`;
-several channels on one link; link loss reported on both sides within a
-second; the channel unaffected by `enable_ecred=0` (Bookworm); no loss
-with a reader stalled for seconds; the full end-to-end test over both
-transports (`tests/e2e-vhci.sh`). Not verifiable on btvirt and still to be
-checked on real radios: two client devices connected at the same time
-(the kernel re-enables advertising after a connection; the emulator does
-not deliver it), phones, and Apple's CoreBluetooth against a BlueZ server.
 
 ## Known limits
 

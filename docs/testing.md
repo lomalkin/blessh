@@ -1,9 +1,8 @@
 # Testing blessh
 
-Checks come in three tiers by cost. The hardware procedure (tier 3 and the
-bench part of tier 2) records its results in [hardware.md](hardware.md):
-`pass`, `fail` (with a link to the issue or a note), or `—` (not run) per
-case.
+Checks come in three tiers by cost. The machines the hardware procedure
+(tier 3 and the bench part of tier 2) was run on are listed in
+[hardware.md](hardware.md), with the release each was last checked with.
 
 ## Tier 1: CI on every push
 

@@ -76,17 +76,17 @@ public key, to log its fingerprint.
 
 | ID | Severity | Status | Summary |
 |---|---|---|---|
-| S-1 | Medium | Fixed (0.1.3) | Journal entries could be forged through CLOSE messages |
+| S-1 | Medium | Fixed before the first release | Journal entries could be forged through CLOSE messages |
 | S-2 | Medium | Documented, `blessh server status` warns (BlueZ < 5.76) | Other BLE devices can inject into or observe the active session |
-| S-3 | Medium | Partly mitigated (0.1.3), rest accepted | One client can occupy the only session slot |
+| S-3 | Medium | Partly mitigated, rest accepted | One device can occupy every session slot |
 | S-4 | Medium | Accepted; public keys only are recommended | Password guessing over BLE is not rate limited by source |
-| S-5 | Low | Fixed (0.1.3) | A compromised daemon controls all of BlueZ over D-Bus |
-| S-6 | Low | Superseded (0.2.0): system policy | Unix socket forwarding was allowed |
-| S-7 | Info | Documented, installer hint (0.1.3) | The host name is broadcast |
+| S-5 | Low | Fixed before the first release | A compromised daemon controls all of BlueZ over D-Bus |
+| S-6 | Low | Superseded: system policy | Unix socket forwarding was allowed |
+| S-7 | Info | Documented, installer hint | The host name is broadcast |
 | S-8 | Info | Accepted | BLE addresses in the audit log are weak identities |
 | S-9 | Info | Accepted | The daemon is trusted for the audit fields it passes on |
-| S-10 | Info | Fixed (0.1.3) | Integer overflow in the session helper's `--timeout` |
-| S-11 | Medium | Fixed (0.2.0) | BLE logins did not follow the system SSH server's policy |
+| S-10 | Info | Fixed before the first release | Integer overflow in the session helper's `--timeout` |
+| S-11 | Medium | Fixed before the first release | BLE logins did not follow the system SSH server's policy |
 
 ### S-1 Forged journal entries through CLOSE messages
 
@@ -132,25 +132,28 @@ with this documentation.
 
 ### S-3 Session slot occupation
 
-v1 serves one client. A nearby device can keep the slot: up to 10 s for
-the BleStream handshake (5 s if it opens only one characteristic), then up
-to sshd's `LoginGraceTime` before authenticating, and repeat. 0.1.3 cut the
-handshake limit from 20 s to 10 s. `LoginGraceTime` was 60 s in 0.1.3;
-since 0.2.0 it is the system's (120 s by default, see S-11).
+The server takes a limited number of sessions at a time, counted over all
+clients: 4 by default (`BLESSH_MAX_SESSIONS`), one of them at most over
+the GATT stream. A nearby device can keep every slot: it opens that many
+channels, each stays up to sshd's `LoginGraceTime` (the system's, 120 s by
+default, see S-11) without authenticating, and it repeats. On the GATT
+stream it has up to 10 s more for the BleStream handshake (5 s if it
+opens only one characteristic).
 
-Accepted. Several sessions at once need BlueZ 5.69 or later, and letting a
-new client push out one that has not authenticated yet lets a stranger
-break the owner's login just as well. Neither removes the problem, so v1
-keeps one slot; the effect is a denial of service within radio range, not
+Accepted. A limit per device is weak, since a device chooses its address,
+and letting a new client push out one that has not authenticated yet lets
+a stranger break the owner's login just as well. Neither removes the
+problem; the effect is a denial of service within radio range, not
 access.
 
 ### S-4 Password guessing
 
 sshd sees no source address for BLE sessions, so per-source penalties do
-not apply. The system's `MaxAuthTries` per connection (6 by default; 0.1.3
-had 3), the session slot (one connection at a time, `LoginGraceTime`) and
+not apply. The system's `MaxAuthTries` per connection (6 by default), the
+session limit (4 connections at a time by default, `LoginGraceTime`) and
 PAM (e.g. `pam_faillock`, if configured) are the limits. Guessing over BLE
-is slower than over the network: one connection at a time at a few kB/s.
+is slower than over the network: a few connections at a time at a few
+KB/s.
 BLE addresses of phones rotate, so a per-address limit in the daemon is
 weak, and a global limit on new sessions would let a stranger lock out the
 owner.
@@ -181,9 +184,9 @@ runs the daemon under the policy and checks that other calls are denied.
 
 `AllowStreamLocalForwarding` defaulted to yes. Only an authenticated user
 could use it, with their own rights, so no privilege was gained; it was
-still contrary to the intent of the configuration. Fixed in 0.1.3:
-`DisableForwarding yes`. Since 0.2.0 forwarding follows the system SSH
-server's configuration, like everything else (S-11): the user can forward
+still contrary to the intent of the configuration. First fixed with
+`DisableForwarding yes`; forwarding now follows the system SSH server's
+configuration, like everything else (S-11): the user can forward
 over the network with the same rights anyway.
 
 ### S-7 Host name broadcast
@@ -219,12 +222,13 @@ from the radio). Fixed with saturating arithmetic.
 
 ### S-11 BLE login policy differed from the system's
 
-Up to 0.1.3 BLE sessions ran sshd with a configuration of their own
+Before the first release BLE sessions ran sshd with a configuration of
+their own
 (`-f /etc/blessh/sshd_config` replaces `/etc/ssh/sshd_config`) and their
 own host key. Passwords were allowed over BLE even where the administrator
 had turned them off for network SSH, and `AllowUsers`, `Match` blocks or
-drop-ins in `sshd_config.d` did not apply; nothing pointed this out. Fixed
-in 0.2.0: `/etc/blessh/sshd_config` only includes `/etc/ssh/sshd_config`,
+drop-ins in `sshd_config.d` did not apply; nothing pointed this out.
+Fixed: `/etc/blessh/sshd_config` only includes `/etc/ssh/sshd_config`,
 the system host keys are used, and `blessh server status` prints the
 resulting policy (passwords, root login, allowed users). Settings for BLE alone can
 go above the `Include`. `tests/e2e-package.sh` checks this in CI.
@@ -239,7 +243,7 @@ go above the `Include`. `tests/e2e-package.sh` checks this in CI.
 | Miri | library unit tests without BlueZ (`cargo miri test --lib --no-default-features`) | all 13 tests clean (`sequence_wraps`, 70 000 frames, takes about 40 minutes under Miri) |
 | Kani | frame decoding (`link::proofs::decode_never_panics`): every packet of up to 16 bytes | no panic (33 s). Harnesses for the link state machine were replaced by exhaustive unit tests over boundary values (frame size, window, data length; 822 edge packets alone and in pairs): CBMC ran out of memory on std's containers |
 | D-Bus policy | `tests/e2e-vhci.sh` with the daemon as a separate user under the policy; calls outside the list (`StartDiscovery`, setting `Pairable`, `RemoveDevice`) | passes; other calls denied, allowed without the policy. On the Trixie and Bookworm benches with a phone: sessions, reconnects and idle-link disconnects work, and the bus logged no rejected call from the daemon |
-| Bench, over the radio | two Linux machines (BlueZ 5.82 and 5.66), both directions: sessions back to back, transfers with checksums, both RX write types, link loss | passes; found and fixed the reuse of sockets of a dead link (0.1.3) |
+| Bench, over the radio | two Linux machines (BlueZ 5.82 and 5.66), both directions: sessions back to back, transfers with checksums, both RX write types, link loss | passes; found and fixed the reuse of sockets of a dead link |
 | Package configuration (`tests/e2e-package.sh`, CI) | clean bookworm and trixie: install, settings from `sshd_config.d` and from above the `Include`, purge | passes |
 | `cargo audit` | main crate and fuzz crate lock files | no advisories |
 | `cargo deny` | licences, advisories, sources, yanked crates (`deny.toml`) | ok; one duplicate crate version warning |
