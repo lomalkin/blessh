@@ -30,12 +30,16 @@ if [ "$1" = configure ]; then
         systemctl reload dbus.service 2>/dev/null || true
         systemctl daemon-reload
         if [ -n "$2" ] && systemctl -q is-enabled blessh-server.service 2>/dev/null; then
-            systemctl restart blessh-session.socket
+            # In one call: restarting the socket restarts a running server
+            # with it, and a second restart would kill that start.
+            units=blessh-session.socket
             # Also when bluetoothd is not running: the daemon starts it
             # through D-Bus activation if bluetooth.service is enabled.
             if systemctl -q is-active bluetooth.service || systemctl -q is-enabled bluetooth.service; then
-                systemctl restart blessh-server.service
+                units="$units blessh-server.service"
             fi
+            # shellcheck disable=SC2086
+            systemctl restart $units
             echo "blessh $(dpkg-query -W -f '${Version}' blessh): the server was restarted"
             /usr/bin/blessh server status || true
         fi

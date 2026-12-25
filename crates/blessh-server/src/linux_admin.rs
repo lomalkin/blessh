@@ -510,6 +510,9 @@ fn check_radios_at_boot(unblocks: bool) {
 /// exists (sshd_include.rs).
 const NO_SYSTEM_CONFIG: &str = "sessions are refused (docs/linux.md)";
 
+/// What sshd says when it finds no host key to use.
+const NO_HOST_KEYS: &str = "no hostkeys available";
+
 /// sshd's view of the BLE configuration: whether sessions can use it, and
 /// its dump for the login policy. Asking sshd needs root (it reads the
 /// host keys).
@@ -546,12 +549,16 @@ fn check_sshd() -> (bool, Option<String>) {
     if !Path::new("/run/sshd").exists() {
         let _ = std::fs::create_dir("/run/sshd");
     }
-    let ok = Command::new(SSHD)
+    let test = Command::new(SSHD)
         .args(["-t", "-f", SSHD_CONFIG])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+        .output();
+    let ok = test.as_ref().is_ok_and(|t| t.status.success());
+    if test.is_ok_and(|t| String::from_utf8_lossy(&t.stderr).contains(NO_HOST_KEYS)) {
+        // A system where the network SSH server never started.
+        check("sshd host keys", "none", Level::Fail, "sudo ssh-keygen -A");
+        return (false, None);
+    }
     if !ok {
         check(
             "sshd configuration",
