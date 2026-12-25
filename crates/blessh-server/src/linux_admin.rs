@@ -506,9 +506,14 @@ fn check_radios_at_boot(unblocks: bool) {
     }
 }
 
-/// sshd's view of the BLE configuration: whether it accepts it, and its
-/// dump for the login policy. Needs root (sshd reads the host keys).
-fn check_sshd() -> Option<String> {
+/// What status says when the BLE configuration includes no file that
+/// exists (sshd_include.rs).
+const NO_SYSTEM_CONFIG: &str = "sessions are refused (docs/linux.md)";
+
+/// sshd's view of the BLE configuration: whether sessions can use it, and
+/// its dump for the login policy. Asking sshd needs root (it reads the
+/// host keys).
+fn check_sshd() -> (bool, Option<String>) {
     if !Path::new(SSHD).exists() {
         check(
             "sshd",
@@ -516,7 +521,16 @@ fn check_sshd() -> Option<String> {
             Level::Fail,
             "sudo apt install openssh-server",
         );
-        return None;
+        return (false, None);
+    }
+    if crate::sshd_include::unmatched(SSHD_CONFIG).is_some() {
+        check(
+            "sshd configuration",
+            "system's file not found",
+            Level::Fail,
+            NO_SYSTEM_CONFIG,
+        );
+        return (false, None);
     }
     if !is_root() {
         check(
@@ -525,7 +539,7 @@ fn check_sshd() -> Option<String> {
             Level::Note,
             "sudo blessh server status",
         );
-        return None;
+        return (true, None);
     }
     // sshd -t wants its privilege separation directory, which only
     // ssh.service or a session creates.
@@ -545,10 +559,10 @@ fn check_sshd() -> Option<String> {
             Level::Fail,
             &format!("sudo sshd -t -f {SSHD_CONFIG}"),
         );
-        return None;
+        return (false, None);
     }
     check("sshd configuration", "valid", Level::Ok, "");
-    output(SSHD, &["-T", "-f", SSHD_CONFIG])
+    (true, output(SSHD, &["-T", "-f", SSHD_CONFIG]))
 }
 
 fn check_units(adapter_ok: bool) -> bool {
@@ -689,7 +703,7 @@ fn status() -> i32 {
     );
     let adapter_ok = check_adapters(&names, in_use.as_deref());
     check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
-    let dump = check_sshd();
+    let (sshd_ok, dump) = check_sshd();
     let running = check_units(adapter_ok);
     let answers = match (adapter_ok, &in_use) {
         (true, Some(a)) => check_controller(a),
@@ -763,14 +777,15 @@ fn status() -> i32 {
     if iphone {
         info("iPhone", IPHONE_DOC);
     }
-    exit_status(running, adapter_ok, answers)
+    exit_status(running, adapter_ok, answers, sshd_ok)
 }
 
 /// What `status` ends with: 0 when a client can connect, 3 when the
 /// server is not serving, whatever the reason: its units are not running,
-/// its adapter is off, blocked or missing, or the controller is silent.
-fn exit_status(running: bool, adapter_ok: bool, answers: bool) -> i32 {
-    if running && adapter_ok && answers {
+/// its adapter is off, blocked or missing, the controller is silent, or
+/// sshd cannot take the sessions.
+fn exit_status(running: bool, adapter_ok: bool, answers: bool, sshd_ok: bool) -> i32 {
+    if running && adapter_ok && answers && sshd_ok {
         0
     } else {
         3
@@ -877,11 +892,13 @@ mod tests {
 
     #[test]
     fn status_ends_with_3_unless_a_client_can_connect() {
-        assert_eq!(exit_status(true, true, true), 0);
-        // Units down; adapter off, blocked or missing; controller silent.
-        assert_eq!(exit_status(false, true, true), 3);
-        assert_eq!(exit_status(true, false, true), 3);
-        assert_eq!(exit_status(true, true, false), 3);
+        assert_eq!(exit_status(true, true, true, true), 0);
+        // Units down; adapter off, blocked or missing; controller silent;
+        // sshd missing or without a configuration it can use.
+        assert_eq!(exit_status(false, true, true, true), 3);
+        assert_eq!(exit_status(true, false, true, true), 3);
+        assert_eq!(exit_status(true, true, false, true), 3);
+        assert_eq!(exit_status(true, true, true, false), 3);
     }
 
     #[test]
@@ -891,6 +908,7 @@ mod tests {
             ADAPTER_OFF,
             ADAPTER_MISSING,
             CONTROLLER_SILENT,
+            NO_SYSTEM_CONFIG,
             "cannot ask it (os error 97)",
         ] {
             assert!(hint.len() <= 45, "{hint}");

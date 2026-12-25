@@ -21,6 +21,8 @@ mod report;
 mod session;
 #[cfg(target_os = "linux")]
 mod settings;
+#[cfg(target_os = "linux")]
+mod sshd_include;
 
 pub const USAGE: &str = "\
 Usage: blessh server <command> [options]
