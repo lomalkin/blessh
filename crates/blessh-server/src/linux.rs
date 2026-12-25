@@ -55,7 +55,8 @@ const MAX_SESSIONS: usize = 4;
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: BlueZ GATT server")]
 struct Args {
-    /// Bluetooth adapter to use (default: hci0, else the first by name).
+    /// Bluetooth adapter to use, by name (hci1) or by address (default:
+    /// hci0, else the first by name).
     #[arg(long)]
     adapter: Option<String>,
     /// Advertised name, by host name rules (default: the static host name
@@ -484,13 +485,7 @@ async fn wait_adapter(session: &bluer::Session, name: Option<&str>) -> bluer::Re
     let mut warned = false;
     loop {
         let found = match name {
-            Some(n) => session
-                .adapter_names()
-                .await?
-                .iter()
-                .any(|a| a == n)
-                .then(|| session.adapter(n))
-                .transpose()?,
+            Some(n) => bluez::find_adapter(session, n).await?,
             None => session.default_adapter().await.ok(),
         };
         if let Some(a) = found {

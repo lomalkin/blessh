@@ -386,6 +386,29 @@ pub fn link_end_reason(e: &io::Error) -> &'static str {
     }
 }
 
+/// The adapter a setting names: by its name (`hci1`), or by its Bluetooth
+/// address, which stays the same when the names change. None when the
+/// machine has no such adapter.
+pub async fn find_adapter(
+    session: &bluer::Session,
+    wanted: &str,
+) -> bluer::Result<Option<bluer::Adapter>> {
+    let address = wanted.parse::<Address>().ok();
+    let mut names = session.adapter_names().await?;
+    names.sort();
+    for name in names {
+        let adapter = session.adapter(&name)?;
+        let found = match address {
+            Some(a) => adapter.address().await.is_ok_and(|own| own == a),
+            None => name == wanted,
+        };
+        if found {
+            return Ok(Some(adapter));
+        }
+    }
+    Ok(None)
+}
+
 /// Why an adapter is off, with the command that fixes it.
 pub fn power_hint(adapter: &str) -> String {
     let rfkill = std::fs::read_dir(format!("/sys/class/bluetooth/{adapter}"))
