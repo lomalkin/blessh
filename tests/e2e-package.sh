@@ -64,7 +64,7 @@ check "the server stays off" $?
 getent passwd _blessh > /dev/null
 check "installation creates the _blessh user" $?
 blessh server enable > "$T/out" 2>&1; rc=$?
-[ $rc != 0 ] && grep -q 'sudo apt install openssh-server' "$T/out"
+[ $rc != 0 ] && grep -q 'the package is openssh-server' "$T/out"
 check "enable without sshd says what to install" $?
 
 apt-get install -y --no-install-recommends openssh-server > "$T/sshd.log" 2>&1 || { cat "$T/sshd.log"; exit 1; }
