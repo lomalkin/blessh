@@ -7,7 +7,8 @@
 # The advertised name. Empty: the host name.
 BLESSH_NAME=
 
-# The Bluetooth adapter, for example hci1. Empty: hci0, or the first one.
+# The Bluetooth adapter, by name (hci1) or by address (AA:BB:CC:DD:EE:FF).
+# Empty: hci0, or the first one.
 BLESSH_ADAPTER=
 
 # Sessions at a time.

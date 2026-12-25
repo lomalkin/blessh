@@ -100,8 +100,10 @@ async fn adapter(flag: Option<&str>) -> Result<Adapter> {
     let mut names = session.adapter_names().await?;
     names.sort();
     let adapter = match chosen.as_deref() {
-        Some(n) if names.iter().any(|a| a == n) => session.adapter(n)?,
-        Some(n) => return Err(no_adapter(Some(n), &names).into()),
+        Some(n) => match blessh_ble::bluez::find_adapter(&session, n).await? {
+            Some(a) => a,
+            None => return Err(no_adapter(Some(n), &names).into()),
+        },
         None if names.is_empty() => return Err(no_adapter(None, &names).into()),
         None => session.default_adapter().await?,
     };

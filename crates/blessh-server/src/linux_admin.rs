@@ -324,10 +324,44 @@ fn adapters() -> Vec<String> {
     names
 }
 
-/// The adapter the server uses: the one set, else hci0, else the first by
-/// name, as the server chooses (`Session::default_adapter` of bluer).
-fn adapter_in_use(set: Option<&str>, names: &[String]) -> Option<String> {
+/// An adapter's Bluetooth address, from bluetoothd (as `s
+/// "AA:BB:CC:DD:EE:FF"`); sysfs has none.
+fn adapter_address(name: &str) -> Option<String> {
+    output(
+        "timeout",
+        &[
+            "3",
+            "busctl",
+            "--system",
+            "get-property",
+            "org.bluez",
+            &format!("/org/bluez/{name}"),
+            "org.bluez.Adapter1",
+            "Address",
+        ],
+    )
+    .and_then(|v| v.split('"').nth(1).map(str::to_owned))
+}
+
+/// Whether a setting names an adapter by its address.
+fn is_address(set: &str) -> bool {
+    set.split(':').count() == 6 && set.split(':').all(|f| u8::from_str_radix(f, 16).is_ok())
+}
+
+/// The adapter the server uses: the one set, by name or by address (as it
+/// is written when no adapter has that address), else hci0, else the first
+/// by name, as the server chooses (`Session::default_adapter` of bluer).
+fn adapter_in_use(
+    set: Option<&str>,
+    names: &[String],
+    address: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     match set {
+        Some(a) if is_address(a) => names
+            .iter()
+            .find(|n| address(n).is_some_and(|own| own.eq_ignore_ascii_case(a)))
+            .cloned()
+            .or(Some(a.to_owned())),
         Some(a) => Some(a.to_owned()),
         None if names.iter().any(|n| n == "hci0") => Some("hci0".into()),
         None => names.first().cloned(),
@@ -707,6 +741,7 @@ fn status() -> i32 {
     let in_use = adapter_in_use(
         settings.as_ref().ok().and_then(|e| e.adapter.as_deref()),
         &names,
+        adapter_address,
     );
     let adapter_ok = check_adapters(&names, in_use.as_deref());
     check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
@@ -739,22 +774,7 @@ fn status() -> i32 {
         Err(e) => info("Name", &e),
     }
     if let Some(a) = &in_use {
-        // From bluetoothd, as `s "AA:BB:CC:DD:EE:FF"`; sysfs has none.
-        let address = output(
-            "timeout",
-            &[
-                "3",
-                "busctl",
-                "--system",
-                "get-property",
-                "org.bluez",
-                &format!("/org/bluez/{a}"),
-                "org.bluez.Adapter1",
-                "Address",
-            ],
-        )
-        .and_then(|v| v.split('"').nth(1).map(str::to_owned))
-        .unwrap_or_default();
+        let address = adapter_address(a).unwrap_or_default();
         let from = match &settings {
             Ok(e) => source(e.adapter_from),
             Err(_) => source(Source::Default),
@@ -857,20 +877,31 @@ mod tests {
     #[test]
     fn the_adapter_the_server_uses() {
         let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let address = |name: &str| (name == "hci1").then(|| "B0:82:E2:21:12:AE".to_owned());
         assert_eq!(
-            adapter_in_use(None, &n(&["hci0", "hci1"])).as_deref(),
+            adapter_in_use(None, &n(&["hci0", "hci1"]), address).as_deref(),
             Some("hci0")
         );
         assert_eq!(
-            adapter_in_use(None, &n(&["hci1", "hci2"])).as_deref(),
+            adapter_in_use(None, &n(&["hci1", "hci2"]), address).as_deref(),
             Some("hci1")
         );
-        assert_eq!(adapter_in_use(None, &n(&[])), None);
+        assert_eq!(adapter_in_use(None, &n(&[]), address), None);
         // The one set is the one in use, there or not.
         assert_eq!(
-            adapter_in_use(Some("hci3"), &n(&["hci0"])).as_deref(),
+            adapter_in_use(Some("hci3"), &n(&["hci0"]), address).as_deref(),
             Some("hci3")
         );
+        // By address: the adapter that has it, whatever its name.
+        assert_eq!(
+            adapter_in_use(Some("b0:82:e2:21:12:ae"), &n(&["hci0", "hci1"]), address).as_deref(),
+            Some("hci1")
+        );
+        assert_eq!(
+            adapter_in_use(Some("B0:82:E2:21:12:67"), &n(&["hci0", "hci1"]), address).as_deref(),
+            Some("B0:82:E2:21:12:67")
+        );
+        assert!(!is_address("hci1") && !is_address("B0:82:E2:21:12"));
         assert_eq!(adapter_index("hci0"), Some(0));
         assert_eq!(adapter_index("hci12"), Some(12));
         assert_eq!(adapter_index("usb0"), None);

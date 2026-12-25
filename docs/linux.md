@@ -56,7 +56,7 @@ systemctl restart blessh-server`:
 | Variable | Meaning |
 |---|---|
 | `BLESSH_NAME` | advertised name; empty: the static host name from `/etc/hostname`, which neither DHCP nor avahi's renames on mDNS conflicts change |
-| `BLESSH_ADAPTER` | Bluetooth adapter, for example `hci1`; empty: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot |
+| `BLESSH_ADAPTER` | Bluetooth adapter, for example `hci1`; empty: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot; the adapter's address (`AA:BB:CC:DD:EE:FF`, shown by `blessh server status`) can be given instead and stays |
 | `BLESSH_MAX_SESSIONS` | sessions at a time over all transports (4; `MaxConnections` in `blessh-session.socket` must allow as many) |
 | `BLESSH_L2CAP` | `no` serves the GATT stream only |
 | `BLESSH_DISCOVERABLE` | `yes` also shows the server in the Bluetooth device lists of phones and computers (see below) |

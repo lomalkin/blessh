@@ -42,7 +42,9 @@ stopped.
 
 On Linux `BLESSH_ADAPTER` names the Bluetooth adapter to use, for example
 `BLESSH_ADAPTER=hci1 blessh`: for the list, for `blessh scan` and for the
-connection alike. Without it blessh takes `hci0`, or the first adapter by
+connection alike. It takes the adapter's address too
+(`BLESSH_ADAPTER=AA:BB:CC:DD:EE:FF`), which stays the same when the names
+change. Without it blessh takes `hci0`, or the first adapter by
 name when there is no `hci0`. An adapter that is off is not replaced by
 another: blessh says why it is off and names the others.
 
