@@ -145,8 +145,15 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
 * BlueZ 5.55 or later (tested with 5.66, 5.72, 5.82 and 5.85), systemd;
   for the server, the OpenSSH server package (only the `sshd` binary is
   used).
+* For the server, SSH host keys. Installing or first starting OpenSSH's
+  server makes them; on a system where neither has happened sessions end
+  at once, and `sudo blessh server status` says `sshd host keys none`:
+  `sudo ssh-keygen -A` makes them.
 * A 64-bit system (`arm64`, `amd64`); 32-bit Raspberry Pi OS is not
   supported yet.
+* The kernel's Bluetooth drivers. Cloud and minimal images often leave
+  them out (on Ubuntu they are in `linux-modules-extra`); blessh then
+  finds no adapter.
 * A kernel with LE L2CAP connection-oriented channels: any current one.
   Before Linux 6.10 the kernel grants receive credits without regard to
   the socket buffer, which only matters when sshd stops reading.
