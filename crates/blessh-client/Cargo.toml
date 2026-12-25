@@ -63,4 +63,8 @@ assets = [
     ["../../packaging/linux/dbus.conf", "usr/share/dbus-1/system.d/blessh.conf", "644"],
     ["../../README.md", "usr/share/doc/blessh/", "644"],
     ["../../docs/protocol.md", "usr/share/doc/blessh/", "644"],
+    # Written by hand: cargo-deb's own names only our licence, and the
+    # program has libdbus built in.
+    ["../../packaging/linux/debian/copyright", "usr/share/doc/blessh/copyright", "644"],
+    ["../../packaging/linux/LICENSE.dbus", "usr/share/doc/blessh/", "644"],
 ]

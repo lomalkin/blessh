@@ -204,3 +204,8 @@ More: [docs/client.md](docs/client.md).
 # License
 
 BSD 2-Clause, see [LICENSE](LICENSE).
+
+The Linux program has the D-Bus library built in, which is under the
+Academic Free License 2.1 or the GNU General Public License 2 or later;
+the package installs its licence text as
+`/usr/share/doc/blessh/LICENSE.dbus`.
