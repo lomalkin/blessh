@@ -59,8 +59,8 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
 /// Why `enable` refuses without sshd, and what to do.
 pub const NO_SSHD: &str = "\
 blessh server: the server needs OpenSSH's server, which is not installed.
-  Install it:  sudo apt install openssh-server
-  (it also turns on network SSH; BLE does not need it: sudo systemctl disable --now ssh)
+  Install it with the system's package manager (the package is openssh-server
+  on most systems). Where that turns on network SSH too: BLE does not need it.
   Then: blessh server enable
 ";
 
@@ -556,7 +556,7 @@ fn check_sshd() -> (bool, Option<String>) {
             "sshd",
             "not installed",
             Level::Fail,
-            "sudo apt install openssh-server",
+            "install OpenSSH's server",
         );
         return (false, None);
     }
