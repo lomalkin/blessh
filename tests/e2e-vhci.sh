@@ -6,9 +6,21 @@
 # systemd-socket-activate and `blessh server session`, mimicking
 # blessh-session.socket.
 #
-# Setup (root): modprobe hci_vhci; btvirt -L -l2. The virtual controllers
+# Setup (root): modprobe hci_vhci; btvirt -l2. The virtual controllers
 # are hci0 and hci1 unless a real adapter holds an index; SERVER_HCI and
 # CLIENT_HCI name them.
+#
+# The controllers must be dual-mode (no -L). btvirt's LE-only controller
+# reports an advertisement once, when scanning starts, instead of every
+# advertising interval; and on an LE-only adapter bluetoothd takes the
+# client's discovery filter for no filter at all and then, with its default
+# FilterDiscoverable, drops a server that is not discoverable. The client
+# never sees the server there.
+#
+# No other program may publish a GATT service that requires encryption on
+# these adapters, or bluetoothd asks to pair during the GATT stream and the
+# link drops. WirePlumber does (BLE MIDI), in a desktop session or in the
+# display manager's greeter: stop it for the run (docs/client.md, "Linux").
 #
 # DAEMON_USER=<user> runs the daemon as that user (through sudo) to test the
 # D-Bus policy: install packaging/linux/dbus.conf with _blessh replaced by
@@ -20,6 +32,7 @@ BIN=$(pwd)/target/debug
 SERVER_HCI=${SERVER_HCI:-hci0}
 CLIENT_HCI=${CLIENT_HCI:-hci1}
 SERVER=$(busctl get-property org.bluez "/org/bluez/$SERVER_HCI" org.bluez.Adapter1 Address | cut -d'"' -f2)
+CLIENT=$(busctl get-property org.bluez "/org/bluez/$CLIENT_HCI" org.bluez.Adapter1 Address | cut -d'"' -f2)
 T=/tmp/blessh-vhci
 rm -rf "${T:?}"
 mkdir -p "$T"
@@ -38,6 +51,17 @@ PidFile none
 LogLevel ERROR
 CFG
 
+# bluetoothd keeps the devices of an earlier run, with the services it found
+# on them then instead of what they advertise now, and blessh's scan does
+# not list the server in that state: every run starts and ends without them.
+forget_devices() {
+    busctl call org.bluez "/org/bluez/$CLIENT_HCI" org.bluez.Adapter1 RemoveDevice o \
+        "/org/bluez/$CLIENT_HCI/dev_$(echo "$SERVER" | tr : _)" > /dev/null 2>&1 || true
+    busctl call org.bluez "/org/bluez/$SERVER_HCI" org.bluez.Adapter1 RemoveDevice o \
+        "/org/bluez/$SERVER_HCI/dev_$(echo "$CLIENT" | tr : _)" > /dev/null 2>&1 || true
+}
+forget_devices
+
 systemd-socket-activate -l "$T/session.sock" --inetd -a "$BIN/blessh" server session -- /usr/sbin/sshd -i -f "$T/sshd_config" -E "$T/sshd.log" \
     > "$T/socket-activate.log" 2>&1 &
 SA=$!
@@ -54,15 +78,28 @@ else
     RUST_LOG=debug "$BIN/blessh" server run $DAEMON_ARGS > "$T/daemon.log" 2>&1 &
 fi
 D=$!
-trap 'kill $D $SA 2>/dev/null || true' EXIT
+trap 'kill $D $SA 2>/dev/null || true; forget_devices' EXIT
 sleep 3
 grep -q "L2CAP channels on PSM" "$T/daemon.log" || { echo "FAIL: no L2CAP channel"; cat "$T/daemon.log"; exit 1; }
+
+# The clients this test started: the processes that run the client under
+# test, except the daemon. Client and server are one program, and the system
+# may run its own blessh server, so they are told apart by executable and
+# process id, never by name.
+clients() {
+    for exe in /proc/[0-9]*/exe; do
+        [ "$(readlink "$exe" 2>/dev/null)" = "$BIN/blessh" ] || continue
+        pid=${exe#/proc/}
+        pid=${pid%/exe}
+        [ "$pid" = "$D" ] || echo "$pid"
+    done
+}
 
 # Successive clients share the one LE link: let the previous blessh finish
 # (the last one disconnects on exit) before starting the next.
 wait_link_down() {
     for _ in $(seq 40); do
-        pgrep -x blessh > /dev/null || return 0
+        [ -n "$(clients)" ] || return 0
         sleep 0.25
     done
 }
@@ -96,9 +133,14 @@ run_now() {
 
 # With btvirt the first scans after start-up sometimes see no advertisement
 # at all (not seen on real controllers); wait until the server is visible.
+seen=
 for _ in 1 2 3 4 5 6; do
-    "$BIN/blessh" scan --adapter "$CLIENT_HCI" --timeout 8 2>/dev/null | grep -q "$SERVER" && break
+    if "$BIN/blessh" scan --adapter "$CLIENT_HCI" --timeout 8 2>/dev/null | grep -q "$SERVER"; then
+        seen=1
+        break
+    fi
 done
+[ -n "$seen" ] || { echo "FAIL: $CLIENT_HCI does not see the server (see the top of this file)"; exit 1; }
 
 head -c 100000 /dev/urandom > "$T/blob"
 want=$(sha256sum < "$T/blob" | cut -d' ' -f1)
@@ -106,8 +148,8 @@ want=$(sha256sum < "$T/blob" | cut -d' ' -f1)
 rounds() {
     for i in 1 2; do
         echo "== $1, round $i"
-        out=$(run 'echo hello-over-ble')
-        [ "$out" = hello-over-ble ] || { echo "FAIL: echo: $out"; exit 1; }
+        out=$(run 'echo hello-over-ble') || true
+        [ "$out" = hello-over-ble ] || { echo "FAIL: echo: $out"; tail -n 1 "$T/connect.log"; exit 1; }
         got=$(run "cat '$T/blob'" | sha256sum | cut -d' ' -f1)
         [ "$got" = "$want" ] || { echo "FAIL: download checksum"; exit 1; }
         got=$(run 'sha256sum' < "$T/blob" | cut -d' ' -f1)
@@ -130,7 +172,7 @@ grep -q "^blessh-$(echo "$SERVER" | tr -d : | tr 'A-F' 'a-f') " "$T/known_hosts"
 
 echo "== picking the server from blessh's list"
 # The list's scan runs on the client's adapter through BLESSH_SCANNER.
-printf '#!/bin/sh\nexec %s "$@" --adapter %s\n' "$BIN/blessh" "$CLIENT_HCI" > "$T/scanner"
+printf '#!/bin/sh\necho $$ > %s\nexec %s "$@" --adapter %s\n' "$T/scanner.pid" "$BIN/blessh" "$CLIENT_HCI" > "$T/scanner"
 chmod 755 "$T/scanner"
 wait_link_down
 out=$(BLESSH_SCANNER="$T/scanner" BLESSH_PROXY_ARGS="--adapter $CLIENT_HCI" timeout 150 \
@@ -139,7 +181,7 @@ out=$(BLESSH_SCANNER="$T/scanner" BLESSH_PROXY_ARGS="--adapter $CLIENT_HCI" time
     || { echo "FAIL: list: $out"; exit 1; }
 echo "$out" | grep -q via-list || { echo "FAIL: list: $out"; exit 1; }
 grep -q "^blessh-vhci-server " "$T/known_hosts" || { echo "FAIL: list did not connect by name"; exit 1; }
-! pgrep -f "blessh scan" > /dev/null || { echo "FAIL: the list's scan still runs"; exit 1; }
+! kill -0 "$(cat "$T/scanner.pid")" 2>/dev/null || { echo "FAIL: the list's scan still runs"; exit 1; }
 
 echo "== two sessions at once over one link"
 wait_link_down
@@ -168,7 +210,8 @@ wait_link_down
 (run -tt 'sleep 4242' < /dev/null > /dev/null 2>&1 &)
 sleep 8
 pgrep -x sleep -a | grep -q 4242 || { echo "FAIL: remote command did not start"; exit 1; }
-pkill -x blessh
+# shellcheck disable=SC2046
+kill $(clients)
 sleep 5
 if pgrep -x sleep -a | grep -q 4242; then echo "FAIL: session survived disconnect"; exit 1; fi
 
