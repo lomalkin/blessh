@@ -11,21 +11,21 @@ Every Linux machine below was checked as a server and as a client.
 
 | Device | System | BlueZ | Last checked | Notes |
 |---|---|---|---|---|
-| Raspberry Pi 3 Model B+ | Raspberry Pi OS (Debian 13), 64-bit | 5.82 | 0.3.4 | The controller can stop answering after hours of heavy use |
-| Raspberry Pi Zero 2 W | Raspberry Pi OS (Debian 12), 64-bit | 5.66 | 0.3.4 | Slow link; the controller can stop answering under load |
-| Raspberry Pi Zero 2 W | Raspberry Pi OS (Debian 13), 64-bit | 5.82 | 0.3.4 | Slow link |
-| Raspberry Pi 5 | Raspberry Pi OS (Debian 13), 64-bit | 5.82 | 0.3.3 | As a server; as a client its link setup often fails |
-| ThinkPad X250 | Ubuntu 26.04 | 5.85 | 0.3.4 | One client device at a time |
+| Raspberry Pi 3 Model B+ | Raspberry Pi OS (Debian 13), 64-bit | 5.82 | 0.3.5 | The controller can stop answering after hours of heavy use |
+| Raspberry Pi Zero 2 W | Raspberry Pi OS (Debian 12), 64-bit | 5.66 | 0.3.5 | Slow link; the controller can stop answering under load |
+| Raspberry Pi Zero 2 W | Raspberry Pi OS (Debian 13), 64-bit | 5.82 | 0.3.5 | Slow link |
+| Raspberry Pi 5 | Raspberry Pi OS (Debian 13), 64-bit | 5.82 | 0.3.5 | As a server; as a client its link setup often fails |
+| ThinkPad X250 | Ubuntu 26.04 | 5.85 | 0.3.5 | One client device at a time |
 | PC with Intel Wireless-AC 9460/9560 Bluetooth | Ubuntu 24.04 | 5.72 | 0.3.1 | One client device at a time |
 | arm64 board with a MediaTek MT7921 | Debian 13 | 5.82 | 0.3.1 | One client device at a time |
-| MacBook Pro, Apple silicon | macOS 15.7 | | 0.3.4 | Server and client |
-| MacBook Pro, Apple silicon | macOS 27.2 | | 0.3.3 | Client, also against 0.3.4 servers; the server was installed and upgraded |
+| MacBook Pro, Apple silicon | macOS 15.7 | | 0.3.5 | Server and client |
+| MacBook Pro, Apple silicon | macOS 27.2 | | 0.3.4 | Client, also against 0.3.5 servers; the server was installed and upgraded |
 
 ## Phones
 
 | Device | System | App | Last checked | Notes |
 |---|---|---|---|---|
-| Google Pixel 2 XL | Android 11 | ConnectBot blessh r4 | 0.3.4 servers | Some connects take 10 s longer |
+| Google Pixel 2 XL | Android 11 | ConnectBot blessh r4 | 0.3.5 servers | Some connects take 10 s longer |
 | Google Pixel 8 Pro | GrapheneOS (Android 17) | an early build of the app | 2026-10 | |
 | Huawei P9 | Android 8 | an early build of the app | 2026-10 | |
 | iPhone 16e | iOS 27.2 | no blessh client; a general BLE app | 0.3.1 servers | [linux.md](linux.md#iphone-and-ipad-clients) |
