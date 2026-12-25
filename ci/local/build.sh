@@ -36,6 +36,7 @@ docker run --rm -e HOME=/root -e BLESSH_VERSION="${VER%-*}" -e BLESSH_COMMIT="$(
   for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
     cargo deb -p blessh-client --target \$t --deb-version $VER
   done
+  cmp packaging/linux/LICENSE.dbus /opt/cargo/registry/src/*/libdbus-sys-*/vendor/dbus/COPYING
 "
 
 cp "$src"/target/*/debian/*.deb "$OUT"/

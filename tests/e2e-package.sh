@@ -72,6 +72,10 @@ blessh server run --version > /dev/null
 check "server runs" $?
 blessh server session --version > /dev/null
 check "session helper runs" $?
+[ "$(grep -c '^Format:' /usr/share/doc/blessh/copyright)" = 1 ] &&
+    grep -q '^License: AFL-2.1 or GPL-2+$' /usr/share/doc/blessh/copyright &&
+    grep -q 'Academic Free License' /usr/share/doc/blessh/LICENSE.dbus
+check "the package states the licence of the D-Bus library built in" $?
 blessh server status > "$T/status" 2>&1
 fp=$(ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')
 grep -q "^  Host key  $fp (same as network SSH)" "$T/status"
