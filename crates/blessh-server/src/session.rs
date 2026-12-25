@@ -2,7 +2,9 @@
 //! session socket on stdin/stdout. Reads the preamble line written by the
 //! daemon, logs the session id and BLE device (so the journal of this unit
 //! ties the sshd log lines to a device), then replaces itself with the given
-//! command, normally `sshd -i`.
+//! command, normally `sshd -i`. A session is refused when the configuration
+//! that command names with `-f` includes only files that do not exist
+//! (sshd_include.rs).
 
 use std::{os::unix::process::CommandExt, process::Command};
 
@@ -89,6 +91,21 @@ pub fn main(argv: Vec<String>) -> i32 {
         "session {}: BLE device {} ({} address), transport {}",
         p.id, p.device, p.address_type, p.transport
     );
+    let config = args
+        .command
+        .windows(2)
+        .find(|w| w[0] == "-f")
+        .map(|w| &w[1]);
+    if let Some((config, missing)) =
+        config.and_then(|c| Some((c, crate::sshd_include::unmatched(c)?)))
+    {
+        error!(
+            "refusing session: {config} includes {}, and no such file exists; \
+             sshd would use its built-in defaults, not the system's SSH settings",
+            missing.join(", ")
+        );
+        return 1;
+    }
     let e = Command::new(&args.command[0])
         .args(&args.command[1..])
         .exec();

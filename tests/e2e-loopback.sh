@@ -75,4 +75,20 @@ for _ in $(seq 50); do grep -q 'refusing session' "$T/session.log" && break; sle
 grep -q 'refusing session: invalid session preamble: bad magic' "$T/session.log" ||
     { echo "FAIL: raw SSH was not refused"; cat "$T/session.log"; exit 1; }
 [ ! -s "$T/raw.out" ] || { echo "FAIL: sshd answered without a preamble"; exit 1; }
+# A configuration that includes only a file that does not exist is not
+# served: sshd would run on its built-in defaults.
+kill $SA 2>/dev/null || true
+rm -f "$T/session.sock"
+{ cat "$T/sshd_config"; echo "Include $T/absent"; } > "$T/sshd_config_no_system"
+systemd-socket-activate -l "$T/session.sock" --inetd -a \
+    "$BLESSH" server session -- "$SSHD" -i -f "$T/sshd_config_no_system" -E "$T/sshd.log" > "$T/session2.log" 2>&1 &
+SA=$!
+for _ in $(seq 50); do [ -S "$T/session.sock" ] && break; sleep 0.1; done
+if timeout 60 ssh -F /dev/null -i "$T/id" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$T/known_hosts" \
+    -o ProxyCommand="$BIN --socket $T/session.sock" "$(id -un)@loopback" true 2>/dev/null; then
+    echo "FAIL: a session without the included configuration was served"; exit 1
+fi
+grep -q "refusing session: $T/sshd_config_no_system includes $T/absent" "$T/session2.log" ||
+    { echo "FAIL: no refusal in the log"; cat "$T/session2.log"; exit 1; }
 echo "PASS"

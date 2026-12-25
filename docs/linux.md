@@ -101,6 +101,17 @@ blocks do not apply to them. Show what BLE sessions get:
 sudo sshd -T -f /etc/blessh/sshd_config
 ```
 
+sshd passes over an `Include` that matches no file without a word, and
+would then run on its built-in defaults: passwords allowed, whatever the
+system's configuration says. blessh does not let that happen. When none
+of the `Include` lines in `/etc/blessh/sshd_config` matches a file, every
+BLE session is refused with a line in the journal, and `blessh server
+status` says `system's file not found`. This is the case on a system that
+keeps its SSH server's configuration somewhere else than
+`/etc/ssh/sshd_config`: put the right path into the `Include` line. A
+file without any `Include` is taken as the administrator's own
+configuration for BLE sessions and is used as it is.
+
 ## Logs and audit
 
 ```
@@ -210,8 +221,9 @@ back after such a failure.
 
 `blessh server status` ends with status 0 when a client can connect, and
 with 3 when the server is not serving, whatever the reason: it is not
-running, its adapter is off, blocked or missing, or the controller does
-not answer. A script can act on that.
+running, its adapter is off, blocked or missing, the controller does
+not answer, or sshd is missing or has no configuration it can use. A
+script can act on that.
 
 blessh does not reset a controller: that belongs to the system, and to
 whoever looks after its hardware. On the boards tested here a reboot
