@@ -41,7 +41,7 @@ under this name; what came before is not counted.
 
 * **INFO keys** may be added; `proto` and `name` stay. `mtu`, `busy`,
   `psm`, `chan` and `gatt` have been there since 0.2.0. `s2c_sdu`, `dle` and
-  `smallpsm` came after 0.3.5: hints for the first attempt, which a client
+  `smallpsm` came with 0.4.0: hints for the first attempt, which a client
   that does not know them does without at the price of a slower start.
 * **Channels** may be added to the `psm` list or reordered; clients try
   them in order and must accept any number.
