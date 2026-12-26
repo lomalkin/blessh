@@ -138,6 +138,28 @@ impl Sessions {
     fn devices(&self) -> Vec<Address> {
         self.per_device.keys().copied().collect()
     }
+
+    /// Whether the device has an L2CAP channel open. The server does not
+    /// disconnect such a link (docs/protocol.md, "Lifetime").
+    fn has_channel(&self, addr: Address) -> bool {
+        self.channels.contains_key(&addr)
+    }
+
+    fn channel_opened(&mut self, addr: Address) {
+        *self.channels.entry(addr).or_default() += 1;
+    }
+
+    /// Returns true when the channel was the last one of the device.
+    fn channel_closed(&mut self, addr: Address) -> bool {
+        let n = self.channels.entry(addr).or_default();
+        *n = n.saturating_sub(1);
+        let last = *n == 0;
+        if last {
+            self.channels.remove(&addr);
+        }
+        self.last_activity.insert(addr, Instant::now());
+        last
+    }
 }
 
 /// Counts an L2CAP channel from accept to close. When the last channel of
@@ -162,7 +184,7 @@ impl ChannelGuard {
         adapter: &Adapter,
         shutdown: &watch::Receiver<bool>,
     ) -> Self {
-        *sessions.lock().unwrap().channels.entry(addr).or_default() += 1;
+        sessions.lock().unwrap().channel_opened(addr);
         Self {
             sessions: sessions.clone(),
             addr,
@@ -175,17 +197,7 @@ impl ChannelGuard {
 impl Drop for ChannelGuard {
     fn drop(&mut self) {
         let addr = self.addr;
-        let idle = {
-            let mut s = self.sessions.lock().unwrap();
-            let n = s.channels.entry(addr).or_default();
-            *n = n.saturating_sub(1);
-            let idle = *n == 0;
-            if idle {
-                s.channels.remove(&addr);
-            }
-            s.last_activity.insert(addr, Instant::now());
-            idle
-        };
+        let idle = self.sessions.lock().unwrap().channel_closed(addr);
         if !idle || *self.shutdown.borrow() {
             return;
         }
@@ -202,7 +214,7 @@ impl Drop for ChannelGuard {
                 .last_activity
                 .get(&addr)
                 .is_some_and(|t| t.elapsed() >= LINK_GRACE);
-            if quiet && !s.channels.contains_key(&addr) && !s.has(addr) {
+            if quiet && !s.has_channel(addr) && !s.has(addr) {
                 drop(s);
                 info!(
                     "{addr}: no channel for {}s, disconnecting",
@@ -865,7 +877,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     if let Some(other) = other_client(&adapter, addr, &mut pending, &mut active).await {
                         info!("{addr}: rejecting, another client ({other}) is connected");
                         req.reject(ReqError::NotPermitted);
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     } else {
                         if let Some((_, task)) = active.take() {
                             info!("{addr}: client reopened the stream, replacing its previous session");
@@ -887,7 +899,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             Some(w) if w.device_address() != addr => {
                                 // Its socket would keep BlueZ < 5.69 from handing
                                 // one to the new client; let the old link go.
-                                disconnect(&adapter, w.device_address());
+                                disconnect_idle(&adapter, &sessions, w.device_address());
                             }
                             _ => {}
                         }
@@ -906,7 +918,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         let busy = Frame::Close { reason: CloseReason::Busy, message: "another client is connected".into() };
                         let _ = writer.try_send(&busy.encode(0));
                         drop(writer);
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     } else {
                         if let Some((_, task)) = active.take() {
                             info!("{addr}: client resubscribed, replacing its previous session");
@@ -991,7 +1003,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             if parked.as_ref().is_some_and(|w| w.device_address() == addr) {
                                 parked = None;
                             }
-                            disconnect(&adapter, addr);
+                            disconnect_idle(&adapter, &sessions, addr);
                         }
                     }
                 }
@@ -1007,11 +1019,11 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         // link. A fresh connection fixes it.
                         info!("{addr}: client opened only one characteristic, dropping the link");
                         pending = Pending::new();
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     } else if pending.since.elapsed() > handshake_timeout {
                         info!("{addr}: client did not open both characteristics in time");
                         pending = Pending::new();
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     }
                 }
             }
@@ -1038,7 +1050,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     message: "no free session".into(),
                 };
                 let _ = writer.try_send(&busy.encode(0));
-                disconnect(&adapter, addr);
+                disconnect_idle(&adapter, &sessions, addr);
                 continue;
             };
             let adapter = adapter.clone();
@@ -1091,6 +1103,18 @@ fn disconnect(adapter: &Adapter, addr: Address) {
             }
         }
     });
+}
+
+/// Disconnects a device for a reason of the GATT stream (its session ended,
+/// it was turned away, it did not open the stream in time), unless its link
+/// carries an L2CAP channel: such a link is not the server's to take down.
+/// It goes down after its last channel closes, as `ChannelGuard` says.
+fn disconnect_idle(adapter: &Adapter, sessions: &Shared, addr: Address) {
+    if sessions.lock().unwrap().has_channel(addr) {
+        debug!("{addr}: the link carries an L2CAP channel, leaving it up");
+        return;
+    }
+    disconnect(adapter, addr);
 }
 
 /// Ends the link of a stopping daemon: gives the client a moment to read
@@ -1489,6 +1513,25 @@ async fn run_l2cap_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What decides whether a GATT path may disconnect a device.
+    #[test]
+    fn a_device_has_a_channel_from_its_first_to_its_last() {
+        let (a, b) = (Address::new([1; 6]), Address::new([2; 6]));
+        let mut s = Sessions::default();
+        assert!(!s.has_channel(a));
+        s.channel_opened(a);
+        s.channel_opened(a);
+        assert!(s.has_channel(a) && !s.has_channel(b));
+        assert!(!s.channel_closed(a));
+        assert!(s.has_channel(a));
+        assert!(s.channel_closed(a));
+        assert!(!s.has_channel(a));
+        assert!(s.last_activity.contains_key(&a));
+        // A close without an open leaves nothing behind.
+        assert!(s.channel_closed(b));
+        assert!(!s.has_channel(b));
+    }
 
     #[test]
     fn settings_file_defaults() {
