@@ -225,7 +225,14 @@ without `Wait`) that runs `/usr/sbin/sshd -i -f /etc/blessh/sshd_config`:
 With blessh 0.2.0 on the same Mac: BLE sessions from Linux clients
 through the job, `enable` run again without asking for sudo, the setup
 of an earlier build replaced, and a reinstall of the formula after which the server
-restarted itself once idle. Not checked yet: a reboot, Remote Login off.
+restarted itself once idle.
+
+With blessh 0.3.5 on the same Mac, Remote Login switched off in System
+Settings: port 22 is closed and the system's SSH service is disabled,
+while BLE sessions from a Linux client log in as before, with the same
+host key, and carry data both ways; the job still listens on 127.0.0.1
+only. After a reboot in that state, once the user had logged in, the
+server was up again by itself and sessions worked.
 
 ### Why TCP
 
