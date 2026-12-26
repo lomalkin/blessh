@@ -295,9 +295,8 @@ apart.
 
 A client looks the host key up, and pins it, under what its user asked
 for: the name the user gave or picked, or the address or identifier when
-the server was chosen by that. A name is taken in one form, in lower case
-and without a trailing dot, since names that differ in these are the same
-name. The client MUST NOT take the name in INFO instead: a device could then
+the server was chosen by that. Case makes no difference there, as in SSH.
+The client MUST NOT take the name in INFO instead: a device could then
 advertise one name, give another in INFO, and pass for a server that is
 merely new. A client MAY refuse a server whose INFO names another than the
 one asked for. So a device that advertises a server's name can keep clients
