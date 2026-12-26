@@ -31,11 +31,6 @@ pub const MAX_OPTIONS: u16 = 1024;
 /// Header length of a hello and of a reply.
 pub const HEADER_LEN: usize = 10;
 
-/// Hello flag: the client acts on a reply status by its range
-/// (`StatusClass`). Clients before 0.4.0 do not say so, and get no other
-/// status than `ACCEPTED` and `REFUSED`.
-pub const FLAG_STATUS_RANGES: u8 = 1 << 0;
-
 /// Reply status: the server runs the session.
 pub const ACCEPTED: u8 = 0;
 /// Reply status: the server refuses the session; the reason option says why.
@@ -125,23 +120,10 @@ fn header(version: u8, flags_or_status: u8, probe: u16, options: &[u8]) -> Vec<u
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub version: u8,
-    /// Flags in a hello (unknown ones are ignored), status in a reply.
+    /// Flags in a hello (all reserved, ignored), status in a reply.
     pub code: u8,
     pub probe: u16,
     pub options: Options,
-}
-
-impl Header {
-    /// The status to send to the client of this hello where the server
-    /// means `status`: a client that does not act on ranges gets a plain
-    /// refusal instead of a status it may misread.
-    pub fn status_for(&self, status: u8) -> u8 {
-        if status == ACCEPTED || self.code & FLAG_STATUS_RANGES != 0 {
-            status
-        } else {
-            REFUSED
-        }
-    }
 }
 
 async fn read_header<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Header> {
@@ -278,7 +260,7 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
     let deadline = deadline.max(stall + Duration::from_secs(1));
     let probe = probe.min(MAX_PROBE);
     let content = probe_bytes(probe as usize);
-    let mut hello = header(VERSION, FLAG_STATUS_RANGES, probe, &[]);
+    let mut hello = header(VERSION, 0, probe, &[]);
     hello.extend_from_slice(&content);
     let (mut r, mut w) = tokio::io::split(stream);
 
@@ -405,7 +387,7 @@ fn timed_out(what: &str) -> io::Error {
 }
 
 /// Server side, second half: does not run the session and says why, with
-/// `status`, or with a plain refusal if the client does not act on ranges.
+/// `status`.
 pub async fn refuse<W: AsyncWrite + Unpin>(
     w: &mut W,
     hello: &Header,
@@ -413,7 +395,6 @@ pub async fn refuse<W: AsyncWrite + Unpin>(
     reason: &str,
 ) -> io::Result<()> {
     let opts = encode_options(&vec![(OPT_REASON, reason.as_bytes().to_vec())]);
-    let status = hello.status_for(status);
     w.write_all(&header(hello.version.min(VERSION), status, 0, &opts))
         .await?;
     w.flush().await
@@ -723,9 +704,6 @@ mod tests {
         let mut hello = header(1, 0, 4, &[]);
         hello.extend_from_slice(b"abcd");
         assert_eq!(hello, hex("42 4c 53 48 01 00 04 00 00 00 61 62 63 64"));
-        let mut hello = header(1, FLAG_STATUS_RANGES, 4, &[]);
-        hello.extend_from_slice(b"abcd");
-        assert_eq!(hello, hex("42 4c 53 48 01 01 04 00 00 00 61 62 63 64"));
         let reply = header(1, ACCEPTED, 4, &[]);
         assert_eq!(reply, hex("42 4c 53 48 01 00 04 00 00 00"));
         let opts = encode_options(&vec![(OPT_REASON, b"busy".to_vec())]);
@@ -912,35 +890,25 @@ mod tests {
         }
     }
 
-    /// Only a client that acts on ranges gets a status that needs it.
+    /// The flags of a hello are reserved: the client sets none, and the
+    /// server answers the same whatever they are.
     #[tokio::test]
-    async fn a_client_without_the_flag_gets_a_plain_refusal() {
-        for (flags, meant, sent) in [
-            (0, REFUSED, REFUSED),
-            (0, NOT_ON_THIS_CHANNEL, REFUSED),
-            (0, BUSY, REFUSED),
-            (0xFE, BUSY, REFUSED),
-            (FLAG_STATUS_RANGES, REFUSED, REFUSED),
-            (FLAG_STATUS_RANGES, NOT_ON_THIS_CHANNEL, NOT_ON_THIS_CHANNEL),
-            (0xFF, BUSY, BUSY),
-        ] {
-            let (mut c, mut s) = tokio::io::duplex(4096);
-            c.write_all(&header(1, flags, 0, &[])).await.unwrap();
-            let hello = read_hello(&mut s).await.unwrap();
-            assert_eq!(hello.status_for(ACCEPTED), ACCEPTED);
-            refuse(&mut s, &hello, meant, "no").await.unwrap();
-            let reply = read_header(&mut c).await.unwrap();
-            assert_eq!(reply.code, sent, "flags {flags:#x}, status {meant}");
-            assert_eq!(reply.options, vec![(OPT_REASON, b"no".to_vec())]);
-        }
-    }
-
-    #[tokio::test]
-    async fn the_clients_here_say_that_they_act_on_ranges() {
+    async fn hello_flags_are_reserved() {
         let (mut c, mut s) = tokio::io::duplex(4096);
         tokio::spawn(async move { client(&mut c, 4, STALL, LONG).await });
-        let hello = read_hello(&mut s).await.unwrap();
-        assert_eq!(hello.code, FLAG_STATUS_RANGES);
+        assert_eq!(read_hello(&mut s).await.unwrap().code, 0);
+
+        for flags in [0, 1, 0xFF] {
+            for status in [REFUSED, NOT_ON_THIS_CHANNEL, BUSY] {
+                let (mut c, mut s) = tokio::io::duplex(4096);
+                c.write_all(&header(1, flags, 0, &[])).await.unwrap();
+                let hello = read_hello(&mut s).await.unwrap();
+                refuse(&mut s, &hello, status, "no").await.unwrap();
+                let reply = read_header(&mut c).await.unwrap();
+                assert_eq!(reply.code, status, "flags {flags:#x}");
+                assert_eq!(reply.options, vec![(OPT_REASON, b"no".to_vec())]);
+            }
+        }
     }
 
     /// What is no valid hello is an error at once, for which the server

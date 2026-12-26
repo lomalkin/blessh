@@ -232,7 +232,7 @@ done
 [ "$out" = d ] || { echo "FAIL: server stuck after a reconnect raced its disconnect"; exit 1; }
 
 CONNECT_ARGS=--gatt rounds "GATT stream"
-grep -q "server info: proto=1;name=vhci-server;mtu=[0-9]*;psm=[0-9]" "$T/connect.log" || { echo "FAIL: INFO"; exit 1; }
+grep -q "server info: name=vhci-server;mtu=[0-9]*;psm=[0-9]" "$T/connect.log" || { echo "FAIL: INFO"; exit 1; }
 grep -q "gatt, frame [0-9]" "$T/connect.log" || { echo "FAIL: client did not report the GATT stream"; exit 1; }
 grep -q "client connected (gatt, " "$T/daemon.log" || { echo "FAIL: server did not log a GATT session"; exit 1; }
 echo "== GATT stream, writes with response"

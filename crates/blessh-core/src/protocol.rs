@@ -347,7 +347,7 @@ pub fn info(name: &str, mtu: u16, busy: bool, psms: &[u16], hints: &Hints) -> St
         let values: Vec<String> = values.iter().map(u16::to_string).collect();
         values.join(",")
     };
-    let mut out = format!("proto={VERSION};name={name};mtu={mtu}");
+    let mut out = format!("name={name};mtu={mtu}");
     if busy {
         out.push_str(";busy=1");
     }
@@ -395,10 +395,17 @@ pub fn info_busy(info: &str) -> bool {
     info_value(info, "busy") == Some("1")
 }
 
-/// Whether the server serves the GATT stream: all do unless INFO says
-/// `gatt=0` (a macOS server, for now).
+/// The highest version of the GATT stream the server speaks: 1 unless INFO
+/// says something else, 0 when it does not serve the stream (a macOS
+/// server, for now).
+fn info_gatt_version(info: &str) -> u16 {
+    info_value(info, "gatt").and_then(number).unwrap_or(1)
+}
+
+/// Whether the server serves the GATT stream. A server of a later version
+/// speaks this client's as well.
 pub fn info_gatt(info: &str) -> bool {
-    info_value(info, "gatt") != Some("0")
+    info_gatt_version(info) >= u16::from(VERSION)
 }
 
 /// Whether the server's controller has the LE Data Length Extension as
@@ -640,17 +647,11 @@ mod info_tests {
     #[test]
     fn info_value() {
         let none = Hints::default();
-        assert_eq!(
-            info("pi", 517, false, &[], &none),
-            "proto=1;name=pi;mtu=517"
-        );
-        assert_eq!(
-            info("pi", 23, true, &[], &none),
-            "proto=1;name=pi;mtu=23;busy=1"
-        );
+        assert_eq!(info("pi", 517, false, &[], &none), "name=pi;mtu=517");
+        assert_eq!(info("pi", 23, true, &[], &none), "name=pi;mtu=23;busy=1");
         assert_eq!(
             info("pi", 23, false, &[0x81, 0x83], &none),
-            "proto=1;name=pi;mtu=23;psm=129,131;chan=1"
+            "name=pi;mtu=23;psm=129,131;chan=1"
         );
     }
 
@@ -664,7 +665,7 @@ mod info_tests {
         // The INFO test vector of docs/protocol.md.
         assert_eq!(
             info("my-pi", 517, false, &[128, 129], &linux),
-            "proto=1;name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"
+            "name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"
         );
         assert_eq!(
             info(
@@ -677,7 +678,7 @@ mod info_tests {
                     ..linux
                 }
             ),
-            "proto=1;name=pi;mtu=23;psm=128,129;chan=1;psm_mtu=1024,64"
+            "name=pi;mtu=23;psm=128,129;chan=1;psm_mtu=1024,64"
         );
         let mac = Hints {
             s2c_sdu: Some(64),
@@ -685,17 +686,14 @@ mod info_tests {
         };
         assert_eq!(
             info("my-mac", 515, false, &[192], &mac) + ";gatt=0",
-            "proto=1;name=my-mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0"
+            "name=my-mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0"
         );
         // A list that does not match the channels is not sent.
         assert_eq!(
             info("pi", 23, false, &[128], &linux),
-            "proto=1;name=pi;mtu=23;psm=128;chan=1;dle=0"
+            "name=pi;mtu=23;psm=128;chan=1;dle=0"
         );
-        assert_eq!(
-            info("pi", 23, false, &[], &linux),
-            "proto=1;name=pi;mtu=23;dle=0"
-        );
+        assert_eq!(info("pi", 23, false, &[], &linux), "name=pi;mtu=23;dle=0");
     }
 
     #[test]
@@ -711,58 +709,56 @@ mod info_tests {
 
     #[test]
     fn info_hint_values() {
-        assert!(info_dle("proto=1;name=pi"));
-        assert!(info_dle("proto=1;name=pi;dle=1"));
-        assert!(info_dle("proto=1;name=pi;dle=2"));
-        assert!(!info_dle("proto=1;name=pi;dle=0"));
-        assert_eq!(info_s2c_sdu("proto=1;name=pi"), None);
-        assert_eq!(info_s2c_sdu("proto=1;name=mac;s2c_sdu=64;gatt=0"), Some(64));
-        assert_eq!(info_s2c_sdu("proto=1;name=mac;s2c_sdu=23"), Some(23));
+        assert!(info_dle("name=pi"));
+        assert!(info_dle("name=pi;dle=1"));
+        assert!(info_dle("name=pi;dle=2"));
+        assert!(!info_dle("name=pi;dle=0"));
+        assert_eq!(info_s2c_sdu("name=pi"), None);
+        assert_eq!(info_s2c_sdu("name=mac;s2c_sdu=64;gatt=0"), Some(64));
+        assert_eq!(info_s2c_sdu("name=mac;s2c_sdu=23"), Some(23));
         // Values this client does not understand mean what absence means.
         for v in ["small", "", "0", "22", "+64", " 64", "64 ", "0x40", "65536"] {
-            assert_eq!(info_s2c_sdu(&format!("proto=1;s2c_sdu={v}")), None, "{v:?}");
+            assert_eq!(info_s2c_sdu(&format!("s2c_sdu={v}")), None, "{v:?}");
         }
         // Any receive MTU is a value, not only a small one.
         for n in [65, 200, 1024, 65535] {
-            assert_eq!(info_s2c_sdu(&format!("proto=1;s2c_sdu={n}")), Some(n));
+            assert_eq!(info_s2c_sdu(&format!("s2c_sdu={n}")), Some(n));
         }
-        assert_eq!(info_s2c_sdu("proto=1;s2c_sdu=00064"), Some(64));
-        assert_eq!(info_s2c_sdu("proto=1;s2c_sdu=000064"), None);
+        assert_eq!(info_s2c_sdu("s2c_sdu=00064"), Some(64));
+        assert_eq!(info_s2c_sdu("s2c_sdu=000064"), None);
     }
 
     #[test]
     fn info_channel_mtus() {
         assert_eq!(
-            info_channels("proto=1;psm=128,129;chan=1;psm_mtu=1024,64"),
+            info_channels("psm=128,129;chan=1;psm_mtu=1024,64"),
             vec![(128, Some(1024)), (129, Some(64))]
         );
         assert_eq!(
-            info_channels("proto=1;psm=128,129;chan=1"),
+            info_channels("psm=128,129;chan=1"),
             vec![(128, None), (129, None)]
         );
         // A list of another length, or with something else than receive
         // MTUs.
         for list in ["1024", "1024,64,23", "1024,x", "1024,", "0,64", "1024,22"] {
             assert_eq!(
-                info_channels(&format!("proto=1;psm=128,129;chan=1;psm_mtu={list}")),
+                info_channels(&format!("psm=128,129;chan=1;psm_mtu={list}")),
                 vec![(128, None), (129, None)],
                 "{list}"
             );
         }
         // The values stay with their channels when a PSM is not usable.
         assert_eq!(
-            info_channels("proto=1;psm=0,133;chan=1;psm_mtu=1024,64"),
+            info_channels("psm=0,133;chan=1;psm_mtu=1024,64"),
             vec![(133, Some(64))]
         );
         // Only dynamic PSMs, each once, the first four of them.
         assert_eq!(
-            info_channels("proto=1;psm=1,127,128,255,256,65535,65536,128;chan=1"),
+            info_channels("psm=1,127,128,255,256,65535,65536,128;chan=1"),
             vec![(128, None), (255, None)]
         );
         assert_eq!(
-            info_channels(
-                "proto=1;psm=128,128,129,x,130,131,132;chan=1;psm_mtu=64,65,66,67,68,69,70"
-            ),
+            info_channels("psm=128,128,129,x,130,131,132;chan=1;psm_mtu=64,65,66,67,68,69,70"),
             vec![
                 (128, Some(64)),
                 (129, Some(66)),
@@ -770,7 +766,7 @@ mod info_tests {
                 (131, Some(69))
             ]
         );
-        assert_eq!(info_channels("proto=1;psm=128;psm_mtu=64"), Vec::new());
+        assert_eq!(info_channels("psm=128;psm_mtu=64"), Vec::new());
     }
 
     /// The lists of docs/protocol.md, "Reading INFO", read from the
@@ -841,7 +837,7 @@ mod info_tests {
             .expect("the section of the test vectors")
             .1;
         let mut checked = 0;
-        for row in table.lines().filter(|l| l.starts_with("| `proto=")) {
+        for row in table.lines().filter(|l| l.starts_with("| `name=")) {
             let cells: Vec<&str> = row.split('|').map(|c| c.trim().trim_matches('`')).collect();
             let (info, clients, expected) = (cells[1], cells[2], cells[3]);
             let expected = if expected == "none" { "" } else { expected };
@@ -850,24 +846,24 @@ mod info_tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 42, "test vectors read from the document");
+        assert_eq!(checked, 43, "test vectors read from the document");
     }
 
     #[test]
     fn a_first_attempt_that_is_not_the_default_one_is_hinted() {
-        let mac = "proto=1;name=mac;psm=192;chan=1;gatt=0;s2c_sdu=64";
+        let mac = "name=mac;psm=192;chan=1;gatt=0;s2c_sdu=64";
         assert!(attempts(mac, &client('N')).1);
         assert!(!attempts(mac, &client('E')).1);
         assert!(!attempts(mac, &client('U')).1);
-        let linux = "proto=1;psm=128,129;chan=1;psm_mtu=1024,64;dle=0";
+        let linux = "psm=128,129;chan=1;psm_mtu=1024,64;dle=0";
         assert!(attempts(linux, &client('S')).1);
         assert!(!attempts(linux, &client('P')).1);
-        assert!(!attempts("proto=1;psm=128;chan=1;psm_mtu=64;dle=0", &client('S')).1);
+        assert!(!attempts("psm=128;chan=1;psm_mtu=64;dle=0", &client('S')).1);
     }
 
     #[test]
     fn a_client_whose_usual_receive_mtu_is_small_has_no_other_of_its_own() {
-        let mac = "proto=1;name=mac;psm=192;chan=1;gatt=0;s2c_sdu=64";
+        let mac = "name=mac;psm=192;chan=1;gatt=0;s2c_sdu=64";
         let with = |mtu| Client {
             receive_mtu: Some(mtu),
             ..client('N')
@@ -884,7 +880,7 @@ mod info_tests {
         assert!(!attempts(mac, &with(64)).1);
         assert_eq!(list(&with(60)), vec![(192, Some(60))]);
         // The server asks for less than the user did.
-        let smaller = "proto=1;psm=192;chan=1;s2c_sdu=48";
+        let smaller = "psm=192;chan=1;s2c_sdu=48";
         assert_eq!(
             attempts(smaller, &with(60))
                 .0
@@ -905,26 +901,26 @@ mod info_tests {
                 .collect()
         };
         assert_eq!(
-            small("proto=1;psm=128,129;chan=1", 'U'),
+            small("psm=128,129;chan=1", 'U'),
             vec![None, None, Some(64), Some(64)]
         );
         assert_eq!(
-            small("proto=1;psm=128,129;chan=1;psm_mtu=1024,48", 'U'),
+            small("psm=128,129;chan=1;psm_mtu=1024,48", 'U'),
             vec![None, Some(48), Some(64), Some(48)]
         );
         assert_eq!(
-            small("proto=1;psm=128,129;chan=1;psm_mtu=1024,64", 'P'),
+            small("psm=128,129;chan=1;psm_mtu=1024,64", 'P'),
             vec![None, Some(64)]
         );
-        assert_eq!(small("proto=1;psm=128,129;chan=1", 'P'), vec![None, None]);
+        assert_eq!(small("psm=128,129;chan=1", 'P'), vec![None, None]);
         // A small channel shortens the probe also with the usual receive
         // MTU.
         assert_eq!(
-            small("proto=1;psm=192;chan=1;psm_mtu=64", 'N'),
+            small("psm=192;chan=1;psm_mtu=64", 'N'),
             vec![Some(64), Some(64)]
         );
         assert_eq!(
-            small("proto=1;psm=192;chan=1;s2c_sdu=48", 'N'),
+            small("psm=192;chan=1;s2c_sdu=48", 'N'),
             vec![Some(48), None, Some(64)]
         );
     }
@@ -940,14 +936,14 @@ mod info_tests {
             (200, "192/64 192/1024"),
             (1023, "192/64 192/1024"),
         ] {
-            let info = format!("proto=1;psm=192;chan=1;s2c_sdu={hint}");
+            let info = format!("psm=192;chan=1;s2c_sdu={hint}");
             assert_eq!(order(&info, 'N'), expected, "{hint}");
             assert!(attempts(&info, &n).1, "{hint}");
         }
         // Not below the usual one: nothing changes, and there is no hint to
         // name. Below the smallest MTU of a channel: no hint at all.
         for hint in [1024, 2048, 65535, 22] {
-            let info = format!("proto=1;psm=192;chan=1;s2c_sdu={hint}");
+            let info = format!("psm=192;chan=1;s2c_sdu={hint}");
             assert_eq!(order(&info, 'N'), "192/1024 192/64", "{hint}");
             assert!(!attempts(&info, &n).1, "{hint}");
         }
@@ -1007,19 +1003,14 @@ mod info_tests {
         let no_gatt = "the server has no GATT stream";
         let linux = client('N');
         assert_eq!(
-            no_transport("proto=1;psm=192;chan=1;gatt=0", false, no_gatt, &linux),
+            no_transport("psm=192;chan=1;gatt=0", false, no_gatt, &linux),
             "no L2CAP channel of the server works, and the server has no GATT stream"
         );
         assert_eq!(
-            no_transport("proto=1;psm=192;chan=1;gatt=0", true, no_gatt, &linux),
+            no_transport("psm=192;chan=1;gatt=0", true, no_gatt, &linux),
             "every channel stalled, and the server has no GATT stream"
         );
-        let hinted = no_transport(
-            "proto=1;psm=192;chan=1;gatt=0;s2c_sdu=64",
-            true,
-            no_gatt,
-            &linux,
-        );
+        let hinted = no_transport("psm=192;chan=1;gatt=0;s2c_sdu=64", true, no_gatt, &linux);
         assert!(
             hinted.starts_with("every channel stalled, and the server has no GATT stream; ")
                 && hinted.ends_with(
@@ -1029,7 +1020,7 @@ mod info_tests {
         );
         // A client that cannot choose its receive MTU could not ask.
         let phone = no_transport(
-            "proto=1;psm=192;chan=1;gatt=0;s2c_sdu=64",
+            "psm=192;chan=1;gatt=0;s2c_sdu=64",
             true,
             no_gatt,
             &client('P'),
@@ -1039,56 +1030,51 @@ mod info_tests {
             "{phone}"
         );
         // The hint explains stalls only.
-        assert!(!no_transport(
-            "proto=1;psm=192;chan=1;gatt=0;s2c_sdu=64",
-            false,
-            no_gatt,
-            &linux
-        )
-        .contains("s2c_sdu"));
-        let mac = no_transport(
-            "proto=1;psm=128;chan=1;dle=0",
-            true,
-            "no GATT",
-            &client('S'),
-        );
-        assert!(mac.contains("(dle=0)"), "{mac}");
         assert!(
-            !no_transport("proto=1;psm=128;chan=1;dle=0", true, "no GATT", &linux)
-                .contains("dle=0")
+            !no_transport("psm=192;chan=1;gatt=0;s2c_sdu=64", false, no_gatt, &linux)
+                .contains("s2c_sdu")
         );
+        let mac = no_transport("psm=128;chan=1;dle=0", true, "no GATT", &client('S'));
+        assert!(mac.contains("(dle=0)"), "{mac}");
+        assert!(!no_transport("psm=128;chan=1;dle=0", true, "no GATT", &linux).contains("dle=0"));
     }
 
     #[test]
     fn info_busy_flag() {
-        assert!(info_busy("proto=1;name=pi;mtu=23;busy=1"));
-        assert!(!info_busy("proto=1;name=pi;mtu=23"));
-        assert!(!info_busy("proto=1;name=pi;mtu=23;busy=2"));
-        assert!(!info_busy("proto=1;name=busy=1x;mtu=23"));
+        assert!(info_busy("name=pi;mtu=23;busy=1"));
+        assert!(!info_busy("name=pi;mtu=23"));
+        assert!(!info_busy("name=pi;mtu=23;busy=2"));
+        assert!(!info_busy("name=busy=1x;mtu=23"));
     }
 
     #[test]
     fn info_gatt_flag() {
-        assert!(super::info_gatt("proto=1;name=pi"));
-        assert!(super::info_gatt("proto=1;name=pi;gatt=1"));
-        assert!(!super::info_gatt("proto=1;name=mac;gatt=0"));
+        // The lines of docs/protocol.md, "Reading INFO", read from the
+        // document itself.
+        let doc = include_str!("../../../docs/protocol.md");
+        let mut checked = 0;
+        for line in doc.lines().filter(|l| l.starts_with("name=a")) {
+            let (info, expected) = line.split_once(" : ").expect("a vector");
+            let expected = match expected.trim() {
+                "stream, version 1" => true,
+                "no stream" => false,
+                other => panic!("{other}"),
+            };
+            assert_eq!(super::info_gatt(info.trim()), expected, "{info}");
+            checked += 1;
+        }
+        assert_eq!(checked, 8, "test vectors read from the document");
     }
 
     #[test]
     fn info_psm_values() {
-        assert_eq!(
-            info_psms("proto=1;name=pi;psm=129,131;chan=1"),
-            vec![129, 131]
-        );
-        assert_eq!(info_psms("proto=1;name=pi;psm=129;chan=2"), vec![129]);
-        assert_eq!(info_psms("proto=1;name=pi;psm=129"), Vec::<u16>::new());
-        assert_eq!(
-            info_psms("proto=1;name=pi;psm=129;chan=x"),
-            Vec::<u16>::new()
-        );
-        assert_eq!(info_psms("proto=1;name=pi;mtu=23"), Vec::<u16>::new());
-        assert_eq!(info_psms("proto=1;psm=0,x,133;chan=1"), vec![133]);
-        assert_eq!(info_psms("proto=1;psm=;chan=1"), Vec::<u16>::new());
+        assert_eq!(info_psms("name=pi;psm=129,131;chan=1"), vec![129, 131]);
+        assert_eq!(info_psms("name=pi;psm=129;chan=2"), vec![129]);
+        assert_eq!(info_psms("name=pi;psm=129"), Vec::<u16>::new());
+        assert_eq!(info_psms("name=pi;psm=129;chan=x"), Vec::<u16>::new());
+        assert_eq!(info_psms("name=pi;mtu=23"), Vec::<u16>::new());
+        assert_eq!(info_psms("psm=0,x,133;chan=1"), vec![133]);
+        assert_eq!(info_psms("psm=;chan=1"), Vec::<u16>::new());
     }
 
     /// What a client makes of an INFO that is not well formed.
@@ -1106,17 +1092,14 @@ mod info_tests {
     /// occurrence counts.
     #[test]
     fn the_first_occurrence_of_a_key_wins() {
-        let i = "proto=1;name=a;psm=128;chan=1;psm=129;name=b;busy=0;busy=1;dle=0;dle=1";
+        let i = "name=a;psm=128;chan=1;psm=129;name=b;busy=0;busy=1;dle=0;dle=1";
         assert_eq!(super::info_value(i, "name"), Some("a"));
         assert_eq!(info_psms(i), vec![128]);
         assert!(!info_busy(i));
         assert!(!info_dle(i));
         // Also when the first value is one this client does not understand.
-        assert_eq!(info_s2c_sdu("proto=1;s2c_sdu=x;s2c_sdu=64"), None);
-        assert_eq!(
-            info_psms("proto=1;chan=0;psm=128;chan=1"),
-            Vec::<u16>::new()
-        );
+        assert_eq!(info_s2c_sdu("s2c_sdu=x;s2c_sdu=64"), None);
+        assert_eq!(info_psms("chan=0;psm=128;chan=1"), Vec::<u16>::new());
     }
 
     #[test]

@@ -31,11 +31,11 @@ A server:
   administrator asks otherwise.
 * MUST serve the GATT service with the INFO characteristic, readable
   without pairing or encryption, with long reads; INFO MUST contain
-  `proto` and `name`, and the keys that describe the transports it offers
+  `name`, and the keys that describe the transports it offers
   ([GATT service](#gatt-service)).
 * MUST offer at least one transport. A server with L2CAP channels MUST
   list them in `psm`, those a client may need among the first four, set
-  `chan`, speak every version of the channel handshake from 1 to it, put
+  `chan`, speak every version of the channel from 1 to it, put
   the first PSM in the PSM characteristic, and run the channel handshake
   on every channel ([L2CAP channel](#l2cap-channel)). A server that does
   not serve the GATT stream MUST say so with `gatt=0`. A server SHOULD
@@ -76,8 +76,7 @@ A client:
   back to the GATT stream after the channels, unless INFO has `gatt=0`,
   and MUST NOT try the GATT stream of a server with `gatt=0`.
 * MUST act on the range a reply's status is in, whether it knows the
-  status or not, and say so with flag 0 of its hello
-  ([Channel handshake](#channel-handshake)): a refusal (1 to 63)
+  status or not ([Channel handshake](#channel-handshake)): a refusal (1 to 63)
   and "not now" (128 to 191) end the whole connection attempt, the GATT
   stream included; any other status but 0 is a failed attempt, after
   which the next one follows.
@@ -91,12 +90,14 @@ A client:
   before it subscribes when it read it before it tried the channels
   ([Why a turned-away client must not subscribe](#why-a-turned-away-client-must-not-subscribe)).
 * MUST pass the SSH bytes unchanged and leave authentication to SSH; it
-  SHOULD pin the server's host key per server name, since BLE names and
-  addresses are not authenticated.
+  SHOULD pin the server's host key, under what its user asked for
+  ([Discovery](#discovery)), since BLE names and addresses are not
+  authenticated.
 * MUST show the reasons of replies and CLOSE messages to the user and
   MUST NOT act on their text. They come from a device that is not
   authenticated, as names do: before it shows them, a client MUST remove
-  or escape control characters and invalid UTF-8, and it MAY shorten them.
+  or escape control characters and invalid UTF-8, SHOULD do the same with
+  characters that change the direction of text, and MAY shorten them.
 * SHOULD put a time limit on every step that waits for the server:
   connecting the link and a channel, reading INFO, the handshakes.
 
@@ -120,26 +121,27 @@ other side does not know it:
 | Class | What it is | How it is added |
 |---|---|---|
 | Can be ignored | a side that does not know it works as before | a new INFO key, or a new option of a hello or a reply. Receivers ignore those they do not know, so nothing announces it |
-| Needs consent | a side that does not know it would misread it | the side that has to understand it says that it does, and the other uses it only then. A server says so with an INFO key, a client with a flag in its hello |
-| Changes the format | a side that does not know it cannot read on | a new version of the channel handshake, which `chan` of INFO offers |
+| Needs consent | a side that does not know it would misread it | the side that has to understand it says that it does, and the other uses it only then. A server says so with an INFO key or, on the GATT stream, a flag in its HELLO; a client with a flag in its hello or HELLO |
+| Changes the format | a side that does not know it cannot read on | a new version of the transport, which INFO offers: `chan` for the L2CAP channel, `gatt` for the GATT stream |
 
 A flag is a statement of the side that sends it, "I understand this", and
 asks for nothing. A side that relies on it checks the flag of this very
 hello: what an earlier session said does not count.
 
-The flags of the hello of the channel handshake:
+The hello of the channel handshake has eight flag bits, and so has the
+HELLO of the GATT stream; the two are numbered apart. None is defined: all
+of them are reserved. Senders set them to 0, receivers ignore them. A bit
+that gets a meaning keeps it for good. When the bits of the channel's
+hello run out, an option of the hello continues them.
 
-| Bit | Value | The client says |
-|---|---|---|
-| 0 | `0x01` | it acts on the status of a reply by its range ([Channel handshake](#channel-handshake)). To a client that does not set it a server MUST NOT send another status than 0 and 1 |
-| 1 to 7 | | not defined: senders set 0, receivers ignore them |
+**Reserved**, here and below, means: not to be used until this
+specification describes it. That goes for every flag bit, every free
+status of a reply and every free type of an option.
 
-The flags of the HELLO of the GATT stream are numbered apart, and none is
-defined: senders set 0, receivers ignore them.
-
-A bit keeps its meaning for good, also when nothing uses it any more. When
-the bits of the channel's hello run out, an option of the hello continues
-them.
+The two versions work alike. INFO names the highest version the server
+speaks, and the server speaks every version from 1 to it. The client takes
+the highest that both speak, says it in the first message, and the server
+answers in that version.
 
 ## Discovery
 
@@ -156,13 +158,17 @@ with the wanted one as [Names](#names) says. A server can be heard without
 its name or with the beginning of it only (a shortened local name), or the
 client's system can show it under another one; a client MAY then connect
 to servers that advertise the service and take the name from INFO, as the
-Linux client does. The name in INFO is the server's name, for the user and
-for the host key; that the advertisement shows another is no error. With
-an INFO without a `name` a client goes on with the name it found the
-server by. Names are not unique: of two servers with one name a client
-takes the first it finds, and the address tells them apart. So a device
-that advertises a server's name can keep clients from that server; it
-cannot pass for it, since the host key differs.
+Linux client does. Names are not unique: of two servers with one name a
+client takes the first it finds, and the address tells them apart.
+
+A client looks the host key up, and pins it, under what its user asked
+for: the name the user gave or picked, or the address or identifier when
+the server was chosen by that. It MUST NOT take the name in INFO for this
+instead: a device could then advertise one name, give another in INFO, and
+pass for a server that is merely new. A client MAY refuse a server whose
+INFO names another than the one asked for. So a device that advertises a
+server's name can keep clients from that server; it cannot pass for it,
+since the host key differs.
 
 A server SHOULD leave the LE General and Limited Discoverable flags out
 of its advertisement (the Flags field then holds only "BR/EDR not
@@ -208,7 +214,8 @@ INFO is a string of at most 512 bytes, the limit of an attribute value:
 `key=value` pairs separated by `;`. A key is made of lower-case letters,
 digits and `_`. A value is made of printable ASCII characters: `;`, `=`,
 the space, control characters and bytes outside ASCII never occur in a
-value. A value is one of:
+value. The values of the keys defined here are of these kinds; a later key
+may have another:
 
 | Kind | Form |
 |---|---|
@@ -228,9 +235,12 @@ Some prefixes of a key have a meaning:
 
 A prefix has its meaning at the start of a key only: nothing inside an
 `x_` key means anything here. The rule goes one way: a key about one
-direction need not carry the prefix.
+direction need not carry the prefix. A channel that carries something else
+than this document's sessions would be announced by a key of its own,
+neither in `psm`, where every client would run SSH on it, nor under a name
+with `psm_`, which is a list beside `psm`.
 
-Every key but `proto` and `name` has a default, which is what its absence
+Every key but `name` has a default, which is what its absence
 means. A server need not send a key whose value is the default; sent
 with that value, the key means the same as its absence.
 
@@ -238,20 +248,24 @@ The keys:
 
 | Key | Value | Absent |
 |---|---|---|
-| `proto` | `1`. Kept for a change that the rules of [compatibility.md](compatibility.md) cannot carry; none is planned, and a client does not act on the value | always sent |
 | `name` | name: the server's name, the one it advertises | always sent |
-| `mtu` | number: the ATT MTU of the bearer the read arrived on (not the MTU of a channel), worked out at every read, for clients that cannot query it | not known |
+| `mtu` | number of 23 or more: the ATT MTU of the bearer the read arrived on (not the MTU of a channel), worked out at every read, for clients that cannot query it | not known |
 | `psm` | list: PSMs of the server's L2CAP channels, each from 128 to 255 and none twice, in the default order of the attempts. The list may have any length; a client that needs to tries at least the first four, so a server puts among them every channel that a client may need | the server offers no channel |
-| `chan` | number: the highest version of the channel handshake the server speaks (`1`); sent with `psm`. The server speaks every version from 1 to it. A client uses the channels when it speaks any of them, and the GATT stream otherwise | no channel |
+| `chan` | number: the highest version of blessh's transport over L2CAP that the server speaks (`1`): of the handshake and of what follows it on the channel. Sent with `psm`. The server speaks every version from 1 to it. A client uses the channels when it speaks any of them, and the GATT stream otherwise | no channel |
 | `psm_mtu` | list: the server's receive MTU on each channel, in bytes, each 23 or more; for all channels or not at all | not known |
 | `busy` | flag: `1` while another device holds the GATT stream. Concerns the GATT stream only | `0` |
-| `gatt` | flag: `0` when the server does not serve the GATT stream (a macOS server) | `1` |
+| `gatt` | number: the highest version of the GATT stream that the server speaks (`1`), or `0` when it does not serve the stream (a macOS server). The server speaks every version from 1 to it | `1` |
 | `dle` | flag: `0` when the server's controller, the one that carries the link, is known to have no LE Data Length Extension | it has it, or the server cannot tell |
 | `s2c_sdu` | number N of 23 or more, an upper bound: a client whose controller has no LE Data Length Extension should ask this server for SDUs of at most N bytes, because the server's Bluetooth stack is known to stall sending larger ones to such a client ([Choosing the channel](#choosing-the-channel)) | the server's stack does not stall this way, or the server does not say |
 
-A server whose INFO would exceed 512 bytes leaves out keys that have a
-default, `x_` keys first. The value can be longer than one ATT PDU; the
+A server whose INFO would exceed 512 bytes leaves out `x_` keys first, then
+`s2c_sdu`, `dle`, `psm_mtu` and `mtu`, without which a client is only
+slower. It never leaves out `psm`, `chan`, `gatt=0` or `busy=1`: absent,
+they would say something else. The value can be longer than one ATT PDU; the
 server serves long reads (Read Blob) from the requested offset.
+
+Servers before 0.4.0 also send `proto=1`, which no client needs: it is
+ignored like any key a client does not know.
 
 INFO can be read by anyone in range, like the advertisement: `gatt`,
 `mtu`, `s2c_sdu` and `dle` tell the kind of system and of controller,
@@ -276,8 +290,8 @@ without trusting its form:
   also when it does not understand the value of the first.
 * A key the client knows with a value it does not understand (of another
   kind, or outside the range the key has) is treated as absent: `dle=2`,
-  `busy=yes` and `s2c_sdu=22` mean what no `dle`, `busy` and `s2c_sdu`
-  mean.
+  `busy=yes`, `gatt=x`, `mtu=3` and `s2c_sdu=22` mean what no `dle`,
+  `busy`, `gatt`, `mtu` and `s2c_sdu` mean.
 * An element of `psm` that is not a number from 128 to 255 (the dynamic
   PSMs of LE), an empty one included, is skipped, together with its element
   of every `psm_` list, and so is one that repeats an earlier element: for
@@ -291,8 +305,21 @@ without trusting its form:
 Test vectors, the INFO of a Linux and of a macOS server:
 
 ```
-proto=1;name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0
-proto=1;name=my-mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0
+name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0
+name=my-mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0
+```
+
+What a client that speaks version 1 of the GATT stream makes of `gatt`:
+
+```
+name=a                      : stream, version 1
+name=a;gatt=1               : stream, version 1
+name=a;gatt=2               : stream, version 1
+name=a;gatt=0               : no stream
+name=a;gatt=x               : stream, version 1
+name=a;gatt=                : stream, version 1
+name=a;gatt=-1              : stream, version 1
+name=a;gatt=0;gatt=1        : no stream
 ```
 
 What the lists of an INFO come to, as PSM/receive MTU of the server where
@@ -348,29 +375,34 @@ option = type:u8 len:u8 value
   both speak, which INFO `chan` tells (1 today). The server speaks every
   version from 1 to its `chan`; it answers with the lower of the hello's
   version and its own, and both use it. The ten bytes up to and including
-  `options_len`, and the form of the options, are the same in every
-  version, so a server can read the hello of a version it does not know. A
-  version can change what follows them.
+  `options_len`, the form of the options, and the meaning of the flags, the
+  statuses and the types of the options are the same in every version, so a
+  server can read the hello of a version it does not know. A version can
+  change what follows them, up to the end of the channel.
 - `flags`: what the client understands, see
-  [How the protocol is extended](#how-the-protocol-is-extended). Bit 0: it
-  acts on a status by its range. Senders set the other bits to 0, receivers
-  ignore them.
+  [How the protocol is extended](#how-the-protocol-is-extended). All bits
+  are reserved: senders set 0, receivers ignore them.
 - `status`: 0 when the server runs the session. Every other status says
   that it does not, and its range says what the client does then: the
   table of statuses below.
 - `options`: at most 1024 bytes. The options of a hello and those of a
   reply are numbered apart: a type means one thing in a hello and may
   mean another in a reply. Defined: in replies of any status but 0, type 1,
-  the reason (UTF-8); in hellos, none yet. Receivers ignore types they do not
+  the reason (UTF-8). All other types, in hellos and in replies, are
+  reserved; type 200 is used by the test vectors as one that is not known,
+  and will not get a meaning. Receivers ignore types they do not
   know, and type 1 in a reply with status 0, so options can be added
   without breaking older peers. A server does not send the options of a
-  hello back. Of a type that occurs twice the first counts. An
-  option whose `len` goes beyond `options_len` is cut off.
+  hello back. Of a reason that occurs twice the first counts; whether
+  another option may be repeated, and what that means, its description
+  will say. Options are cut off when the `len` of one goes beyond
+  `options_len`, and when a single byte is left at their end.
 - `probe`: `probe_len` bytes (at most 8192) of any content; clients send
   2048, about the size of an SSH key exchange init, the first large message
   of a session. The server sends its reply as soon as it has read the
-  hello's header and options, then writes back every probe byte as it
-  arrives, before anything of the SSH session: it does not wait for the
+  hello's header and options, and well within the 3 seconds after which a
+  client takes the channel for stalled; then it writes back every probe
+  byte as it arrives, before anything of the SSH session: it does not wait for the
   whole probe, and the echo comes in pieces of any size, whatever
   arrived at the server at a time. So the client MUST read the reply and
   the echo while it still sends the probe: a server that cannot write its
@@ -389,18 +421,13 @@ also when it is the N of `s2c_sdu`.
 The statuses of a reply. A client acts on the range a status is in and
 need not know the status itself:
 
-| Status | What the client does | Named now |
-|---|---|---|
-| 0 | has its session: the echo follows, then SSH | 0: accepted |
-| 1 to 63 | a final refusal: it ends the whole connection attempt, on every channel and on the GATT stream, and shows the reason | 1: refused, the general refusal |
-| 64 to 127 | this attempt only: the client goes on to its next attempt | 64: not on this channel |
-| 128 to 191 | not now: the client ends the whole connection attempt and shows the reason; trying again later may work | 128: busy |
-| 192 to 255 | reserved; the client takes the attempt for failed and goes on to its next attempt | none |
-
-A server sends a status other than 0 and 1 only to a client whose hello
-has flag bit 0. A client that does not set the bit is one from before
-0.4.0, which knows no ranges; what the server would say with another
-status it says to such a client with status 1.
+| Status | What the client does | Named now | Reserved |
+|---|---|---|---|
+| 0 | has its session: the echo follows, then SSH | 0: accepted | |
+| 1 to 63 | a final refusal: it ends the whole connection attempt, on every channel and on the GATT stream, and shows the reason | 1: refused, the general refusal | 2 to 63 |
+| 64 to 127 | this attempt only: the client goes on to its next attempt | 64: not on this channel | 65 to 127 |
+| 128 to 191 | not now: the client ends the whole connection attempt and shows the reason; trying again later may work | 128: busy | 129 to 191 |
+| 192 to 255 | takes the attempt for failed and goes on to its next attempt | none | all |
 
 A reply with another status than 0 has `probe_len` 0 and no echo; the
 server closes the channel after it. The client ignores the `probe_len` of
@@ -411,12 +438,11 @@ the server's session limit is reached, or `session unavailable` when it
 cannot start the SSH server; clients show them, or that none was given,
 and never parse them.
 
-A server that adds a status takes it from the range that says what a
-client is to do with it, and sends none from the reserved range. A
-client that gets a reserved status takes the attempt for failed,
-whatever else the reply has, and goes on to its next attempt: a client
-older than the server cannot know what a newer status means, so it MUST
-NOT read it as a refusal.
+A status that this specification adds comes from the range that says what a
+client is to do with it, so that a client older than the server does the
+right thing. A client that gets a status from 192 to 255 takes the attempt
+for failed, whatever else the reply has, and MUST NOT read it as a
+refusal: what such a status means is not said yet.
 
 A client that got "not now" does not try again by itself: that is for its
 user to decide.
@@ -435,7 +461,7 @@ What ends an attempt, and what the client does then:
 | The channel does not connect | makes its next attempt |
 | Nothing of the reply or the echo arrives for 3 seconds (`--stall-timeout`): the channel counts as stalled | closes it and makes its next attempt |
 | The handshake as a whole takes more than 30 seconds | closes the channel and makes its next attempt |
-| The reply does not start with `BLSH`, has version 0 or a higher version than the hello, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
+| The reply does not start with `BLSH`, has version 0, a higher version than the hello or one that the client does not speak, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
 | The echo differs from the probe, or the channel closes before the echo is complete | closes the channel and makes its next attempt |
 | The reply has a status from 1 to 63, a refusal | shows the reason, or that none was given, and ends the whole connection attempt: no further attempt, on a channel or on the GATT stream. The server's limit applies to every transport |
 | The reply has a status from 128 to 191, "not now" | shows the reason, or that none was given, in a way that tells it from a refusal, and ends the whole connection attempt in the same way |
@@ -449,8 +475,8 @@ Both run also while the client cannot send its probe because the channel
 takes no more data: that is a stall like any other, and a refusal that
 arrives meanwhile counts.
 
-INFO comes from a device that is not authenticated, and up to 128 PSMs fit
-in it, each of which can cost a stall timeout or more. So a client need not
+INFO comes from a device that is not authenticated, and more than a
+hundred PSMs fit in it, each of which can cost a stall timeout or more. So a client need not
 try them all: it MUST try the first four before it gives the channels up,
 and whether it goes on is its own choice. The clients in this repository
 do not.
@@ -497,8 +523,7 @@ Test vectors (version 1, a 4-byte probe `abcd`; real clients send 2048
 bytes):
 
 ```
-hello, probe "abcd"         : 42 4c 53 48 01 01 04 00 00 00 61 62 63 64
-the same without flag 0     : 42 4c 53 48 01 00 04 00 00 00 61 62 63 64
+hello, probe "abcd"         : 42 4c 53 48 01 00 04 00 00 00 61 62 63 64
 reply, accepted             : 42 4c 53 48 01 00 04 00 00 00   (then the echo 61 62 63 64)
 reply, refused "busy"       : 42 4c 53 48 01 01 00 00 06 00 01 04 62 75 73 79
 reply, refused, no reason   : 42 4c 53 48 01 01 00 00 00 00
@@ -515,8 +540,7 @@ reply of a version 1 server : 42 4c 53 48 01 00 04 00 00 00   (then the echo)
 ```
 
 The last pair shows the server's rule only: a client that follows `chan`
-does not send version 2 to a server that says `chan=1`. The replies with
-the statuses 64, 128 and 192 go to clients that set flag 0 only. After the
+does not send version 2 to a server that says `chan=1`. After the
 replies with the statuses 64 and 192 a client makes its next attempt;
 after the one with 128 it ends the connection attempt, as after a
 refusal. The ends of the ranges are the statuses 1, 63, 64, 127, 128,
@@ -636,43 +660,46 @@ cannot choose.
 
 | INFO | Clients | Attempts in order |
 |---|---|---|
-| `proto=1;name=a;psm=128,129;chan=1` | N E U B | `128/1024 129/1024 128/64 129/64` |
-| `proto=1;name=a;psm=128,129;chan=1` | S P | `128 129` |
-| `proto=1;name=a;psm=192;chan=1;gatt=0;s2c_sdu=64` | N | `192/64 192/1024` |
-| `proto=1;name=a;psm=192;chan=1;gatt=0;s2c_sdu=64` | E U | `192/1024 192/64` |
-| `proto=1;name=a;psm=192;chan=1;gatt=0;s2c_sdu=64` | S P | `192` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=48` | N | `192/48 192/1024 192/64` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=48` | E U | `192/1024 192/64` |
-| `proto=1;name=a;psm=128,129;chan=1;s2c_sdu=64` | N | `128/64 129/64 128/1024 129/1024` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0` | S | `129 128` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0` | P | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0` | N E U | `128/1024 129/1024 128/64 129/64` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64` | S | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=1;dle=0` | S | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024;dle=0` | S | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,x;dle=0` | S | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=64,1024;dle=0` | S | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=2048,1024;dle=0` | S | `128 129` |
-| `proto=1;name=a;psm=128,129,130;chan=1;psm_mtu=1024,64,48;dle=0` | S | `129 128 130` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | B | `129/64 128/64 129/1024 128/1024` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | N | `128/64 129/64 128/1024 129/1024` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | S | `129 128` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=200` | N | `192/64 192/1024` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=200` | E U | `192/1024 192/64` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=2048` | N | `192/1024 192/64` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=small` | N | `192/1024 192/64` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=22` | N | `192/1024 192/64` |
-| `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=2` | S | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=2` | P | `128 129` |
-| `proto=1;name=a;psm=128,129;chan=0` | P | none |
-| `proto=1;name=a;psm=128,129` | P | none |
-| `proto=1;name=a;psm=128;chan=1;psm=129` | P | `128` |
-| `proto=1;name=a;psm=128,129,130,131,132;chan=1` | P | `128 129 130 131` |
+| `name=a;psm=128,129;chan=1` | N E U B | `128/1024 129/1024 128/64 129/64` |
+| `name=a;psm=128,129;chan=1` | S P | `128 129` |
+| `name=a;psm=192;chan=1;gatt=0;s2c_sdu=64` | N | `192/64 192/1024` |
+| `name=a;psm=192;chan=1;gatt=0;s2c_sdu=64` | E U | `192/1024 192/64` |
+| `name=a;psm=192;chan=1;gatt=0;s2c_sdu=64` | S P | `192` |
+| `name=a;psm=192;chan=1;s2c_sdu=48` | N | `192/48 192/1024 192/64` |
+| `name=a;psm=192;chan=1;s2c_sdu=48` | E U | `192/1024 192/64` |
+| `name=a;psm=128,129;chan=1;s2c_sdu=64` | N | `128/64 129/64 128/1024 129/1024` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0` | S | `129 128` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0` | P | `128 129` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0` | N E U | `128/1024 129/1024 128/64 129/64` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64` | S | `128 129` |
+| `name=a;psm=128,129;chan=1;dle=0` | S | `128 129` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024;dle=0` | S | `128 129` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,x;dle=0` | S | `128 129` |
+| `name=a;psm=128,129;chan=1;psm_mtu=64,1024;dle=0` | S | `128 129` |
+| `name=a;psm=128,129;chan=1;psm_mtu=2048,1024;dle=0` | S | `128 129` |
+| `name=a;psm=128,129,130;chan=1;psm_mtu=1024,64,48;dle=0` | S | `129 128 130` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | B | `129/64 128/64 129/1024 128/1024` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | N | `128/64 129/64 128/1024 129/1024` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | S | `129 128` |
+| `name=a;psm=192;chan=1;s2c_sdu=200` | N | `192/64 192/1024` |
+| `name=a;psm=192;chan=1;s2c_sdu=200` | E U | `192/1024 192/64` |
+| `name=a;psm=192;chan=1;s2c_sdu=2048` | N | `192/1024 192/64` |
+| `name=a;psm=192;chan=1;s2c_sdu=small` | N | `192/1024 192/64` |
+| `name=a;psm=192;chan=1;s2c_sdu=22` | N | `192/1024 192/64` |
+| `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=2` | S | `128 129` |
+| `name=a;psm=128,129;chan=2` | P | `128 129` |
+| `name=a;psm=128,129;chan=0` | P | none |
+| `name=a;psm=128,129` | P | none |
+| `name=a;psm=128;chan=1;psm=129` | P | `128` |
+| `name=a;psm=128,129,130,131,132;chan=1` | P | `128 129 130 131` |
+| `name=a;psm=128,129,130,131,132;chan=1;psm_mtu=1024,1024,1024,1024,64;dle=0` | S | `128 129 130 131` |
 
 An N between two of the client's receive MTUs leads to the smaller one; an
 N that is not below its largest changes nothing; an N below 23 is no value,
-and neither is `small`. Of the two `psm` the first counts. The last line is
-a client that stops after the first four channels, as it may.
+and neither is `small`. Of the two `psm` the first counts. The last two
+lines are clients that stop after the first four channels, as they may:
+the choice is made among the channels a client tries, so a small one
+behind them is not found.
 
 Platform notes. What was seen to stall is one combination: a sender on
 Apple's CoreBluetooth and a receiver on Linux whose controller has
@@ -704,7 +731,12 @@ it MAY disconnect the link at any time, and a client MUST NOT rely on an
 idle link staying up. Two things end the wait early: the end of a session
 of the GATT stream, one that was turned away or never got through its
 handshake included, since the client's attempts on channels are over then
-([Session](#session), step 4), and a server that stops.
+([Session](#session), step 4), and a server that stops. A server MAY also stop waiting, whatever the client read meanwhile, when no session
+has begun for 120 seconds since the client connected or since the last
+session ended, so that nobody holds a link for ever without using it. A
+session begins, for this, when the handshake of its channel or stream is
+complete. What the user does then is between the SSH client and sshd, which
+has a time limit of its own for the login.
 
 A client that reuses a link SHOULD read INFO before it opens its channel.
 This makes the loss of the new channel unlikely, not impossible: a
@@ -764,7 +796,7 @@ bearer it does not happen.
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | HELLO | `"BLTM"` (4 bytes), version u8 (= 1), flags u8 (= 0), window u32 LE |
+| `0x01` | HELLO | `"BLTM"` (4 bytes), version u8 (= 1), flags u8 (= 0, all reserved), window u32 LE |
 | `0x02` | DATA | stream bytes (may be empty) |
 | `0x03` | CREDIT | u32 LE: additional DATA bytes the peer may send |
 | `0x04` | CLOSE | reason u8, optional UTF-8 message |
@@ -782,14 +814,20 @@ error of the peer.
 Protocol errors, answered with CLOSE reason 2: a frame shorter than its
 header, a frame of an unknown type, a HELLO that is shorter than its
 fixed part or has another magic, and a CREDIT whose payload is not 4
-bytes long.
+bytes long. Before the peer's HELLO only a HELLO with sequence number 0
+can be such an error; everything else is ignored then
+([Session](#session), step 2).
 
 ### Session
 
 1. The client connects, subscribes to TX notifications and sends HELLO on RX
    (sequence 0). The server sends its HELLO on TX once both characteristics are
    in use. Both HELLOs may cross; neither side sends DATA before it has
-   received the peer's HELLO.
+   received the peer's HELLO. The client's HELLO has the highest version
+   that both speak, which INFO `gatt` tells (1 today), and the client does
+   not wait for the server's before it sends it. A server that speaks more
+   than one version waits for the client's HELLO and answers in its
+   version.
 2. Until the peer's HELLO has arrived, a side accepts only a HELLO or a
    CLOSE (e.g. busy) with sequence number 0 and silently ignores every
    other packet: on a reused connection, frames of the previous session (a

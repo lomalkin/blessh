@@ -1332,12 +1332,12 @@ mod tests {
     #[test]
     fn instances_on_one_link_share_what_info_says_for_all_of_them() {
         assert_eq!(
-            shared_info("proto=1;name=pi;mtu=517;busy=1;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"),
-            "proto=1;name=pi;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"
+            shared_info("name=pi;mtu=517;busy=1;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"),
+            "name=pi;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"
         );
-        let info = "proto=1;name=mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0";
+        let info = "name=mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0";
         let mac = shared_info(info);
-        assert_eq!(mac, "proto=1;name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0");
+        assert_eq!(mac, "name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0");
         // An instance that joins the link chooses as the one that read
         // INFO does, and knows as well that there is no GATT stream.
         let client = protocol::Client {
@@ -1350,14 +1350,11 @@ mod tests {
             protocol::attempts(info, &client)
         );
         assert!(!protocol::info_gatt(&mac));
-        assert_eq!(shared_info("proto=1;;junk;psm=128"), "proto=1;psm=128");
+        assert_eq!(shared_info(";junk;psm=128"), "psm=128");
         // Nothing in it can look like another line of the file, and a value
         // that is none stays one.
-        let i = shared_info("proto=1;x=\nconnecting=1;s2c_sdu=64\r;s2c_sdu=48;psm=128;chan=1");
-        assert_eq!(
-            i,
-            "proto=1;x=?connecting=1;s2c_sdu=64?;s2c_sdu=48;psm=128;chan=1"
-        );
+        let i = shared_info("x=\nconnecting=1;s2c_sdu=64\r;s2c_sdu=48;psm=128;chan=1");
+        assert_eq!(i, "x=?connecting=1;s2c_sdu=64?;s2c_sdu=48;psm=128;chan=1");
         assert_eq!(protocol::info_s2c_sdu(&i), None);
     }
 
@@ -1366,7 +1363,7 @@ mod tests {
     #[test]
     fn the_lock_file_outlives_no_link() {
         let path = std::env::temp_dir().join(format!("blessh-lock-test-{}", std::process::id()));
-        let info = "proto=1;name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0";
+        let info = "name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0";
         let enter = || {
             let f = DeviceLock::open(&path).unwrap();
             assert!(DeviceLock::join(&f));
@@ -1392,13 +1389,13 @@ mod tests {
     #[test]
     fn a_server_without_a_gatt_stream_is_not_asked_for_one() {
         assert!(gatt_stream_offered("").is_ok());
-        assert!(gatt_stream_offered("proto=1;name=pi;psm=128;chan=1").is_ok());
+        assert!(gatt_stream_offered("name=pi;psm=128;chan=1").is_ok());
         for none in ["", ";chan=0;psm=192", ";psm=192", ";psm=0,x;chan=1"] {
-            let e = gatt_stream_offered(&format!("proto=1;name=mac;gatt=0{none}")).unwrap_err();
+            let e = gatt_stream_offered(&format!("name=mac;gatt=0{none}")).unwrap_err();
             assert_eq!(e.to_string(), protocol::NOTHING_OFFERED, "{none}");
         }
         // With `--gatt`.
-        let e = gatt_stream_offered("proto=1;name=mac;psm=192;chan=1;gatt=0").unwrap_err();
+        let e = gatt_stream_offered("name=mac;psm=192;chan=1;gatt=0").unwrap_err();
         assert_eq!(
             e.to_string(),
             "the server has no GATT stream, only L2CAP channels"
@@ -1408,8 +1405,8 @@ mod tests {
     #[test]
     fn a_server_without_a_gatt_stream_ends_the_attempt_when_no_channel_works() {
         let why = || "every channel stalled".to_owned();
-        assert!(no_gatt_stream("proto=1;name=pi;psm=128;chan=1", why()).is_ok());
-        let e = no_gatt_stream("proto=1;name=mac;psm=192;chan=1;gatt=0", why()).unwrap_err();
+        assert!(no_gatt_stream("name=pi;psm=128;chan=1", why()).is_ok());
+        let e = no_gatt_stream("name=mac;psm=192;chan=1;gatt=0", why()).unwrap_err();
         assert_eq!(e.to_string(), "every channel stalled");
     }
 

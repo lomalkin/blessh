@@ -1,1 +1,1 @@
-proto=1;name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0
+name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0
