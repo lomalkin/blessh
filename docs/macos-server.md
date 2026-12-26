@@ -18,7 +18,15 @@ macOS grants Bluetooth to logged-in users only, so the server runs in that
 user's session and is reachable only while the user is logged in. A
 locked screen does not end the session; a logout does: macOS stops the
 server, `blessh server status` then says that nobody is logged in, and
-the server starts again at the next login. The
+the server starts again at the next login.
+
+A Mac that sleeps does not serve. Bluetooth goes away at every sleep
+(the log says `Bluetooth went away`), the server exits and is started
+again, and a client reaches it only in the moments the Mac is awake. A
+session that is open from another machine stands still while the Mac
+sleeps and goes on when it wakes. A Mac that is to be reached over BLE
+has to stay awake: on power with sleep switched off in System Settings,
+or `caffeinate -s` for the time it is needed. The
 server uses the L2CAP channel only (the GATT stream is not available on
 macOS yet; INFO says `gatt=0`, see [protocol.md](protocol.md#gatt-service)),
 so it needs clients with L2CAP: Linux, macOS, Android 10 and
