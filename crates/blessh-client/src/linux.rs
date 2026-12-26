@@ -509,17 +509,10 @@ impl DeviceLock {
     }
 
     async fn shared(addr: Address) -> Self {
-        use std::os::fd::AsRawFd;
         let Some(path) = Self::path(addr) else {
             return Self(None);
         };
-        let file = match std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-        {
+        let file = match Self::open(&path) {
             Ok(f) => f,
             Err(e) => {
                 debug!("cannot open lock file {}: {e}", path.display());
@@ -527,7 +520,7 @@ impl DeviceLock {
             }
         };
         for attempt in 0..100 {
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+            if Self::join(&file) {
                 return Self(Some(file));
             }
             if attempt == 0 {
@@ -537,6 +530,28 @@ impl DeviceLock {
         }
         warn!("another blessh still uses {addr}, connecting anyway");
         Self(None)
+    }
+
+    fn open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+    }
+
+    /// Takes the shared lock, unless another instance is just leaving. An
+    /// instance that finds nobody else here clears the file: what is in it
+    /// belongs to an earlier link and was left by one that could not clean
+    /// up (it was killed, for example).
+    fn join(file: &std::fs::File) -> bool {
+        use std::os::fd::AsRawFd;
+        let lock = |how| unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0;
+        if lock(libc::LOCK_EX) {
+            let _ = file.set_len(0);
+        }
+        lock(libc::LOCK_SH)
     }
 
     /// True when no other blessh uses the device any more.
@@ -678,13 +693,18 @@ async fn connect_through_bluetoothd(dev: &Device) -> Result<()> {
 /// The part of INFO that instances of blessh on one link share: all of it
 /// but what belongs to one read (`mtu`) or one moment (`busy`), so that an
 /// instance that cannot read INFO chooses its attempts as the one that
-/// read it does.
+/// read it does. What no value of INFO has, a line break above all, is
+/// replaced: the file has other lines, and INFO is a stranger's.
 fn shared_info(info: &str) -> String {
     let pairs: Vec<&str> = info
         .split(';')
         .filter(|kv| !matches!(kv.split_once('='), Some(("mtu" | "busy", _)) | None))
         .collect();
-    pairs.join(";")
+    pairs
+        .join(";")
+        .chars()
+        .map(|c| if c.is_ascii_graphic() { c } else { '?' })
+        .collect()
 }
 
 /// With `--device`, the server on that device must still have the name
@@ -748,6 +768,12 @@ async fn session(
     let addr = dev.address();
     let bluez_name = dev.name().await.ok().flatten().unwrap_or_default();
     if args.gatt {
+        if let Some((link, i)) = link {
+            let offered = gatt_stream_offered(&i);
+            release(&dev, link, lock.last_user()).await;
+            lock.reshare();
+            offered?;
+        }
         return bluetoothd_session(local, hci, &dev, args, &bluez_name, None).await;
     }
     let (link, info, shared) = match link {
@@ -795,7 +821,7 @@ async fn session(
         let peer_type = dev.address_type().await?;
         match open_channel(local, hci, addr, peer_type, &channels, args).await? {
             Opened::Channel(stream, how) => {
-                eprintln!("blessh: {name} {addr}: {how}");
+                eprintln!("blessh: {} {addr}: {how}", printable(&name));
                 // The link stays up and the server's bluetoothd keeps
                 // getting answers while the ATT channel is served.
                 let link = link.map(Arc::new);
@@ -818,9 +844,14 @@ async fn session(
                 }
                 return code;
             }
-            Opened::None { all_stalled } => no_gatt_stream(&channels, all_stalled)?,
+            Opened::None { why } => no_gatt_stream(&channels, why)?,
         }
         warn!("no L2CAP channel works; using the GATT stream");
+    } else if let Err(e) = gatt_stream_offered(&channels) {
+        if let Some(l) = link {
+            release(&dev, l, lock.last_user()).await;
+        }
+        return Err(e);
     }
     // The GATT stream needs bluetoothd's GATT client, so the link must be
     // bluetoothd's: give this one up first.
@@ -906,10 +937,10 @@ async fn bluetoothd_session(
         let peer_type = dev.address_type().await?;
         match open_channel(local, hci, addr, peer_type, channels, args).await? {
             Opened::Channel(stream, how) => {
-                eprintln!("blessh: {name} {addr}: {how}");
+                eprintln!("blessh: {} {addr}: {how}", printable(name));
                 return relay_channel(stream).await;
             }
-            Opened::None { all_stalled } => no_gatt_stream(channels, all_stalled)?,
+            Opened::None { why } => no_gatt_stream(channels, why)?,
         }
         warn!("no L2CAP channel works; using the GATT stream");
         stale = true;
@@ -920,6 +951,7 @@ async fn bluetoothd_session(
             info = Some(i);
         }
     }
+    gatt_stream_offered(info.as_deref().unwrap_or_default())?;
     gatt_session(&chars, info.as_deref(), args, name, addr).await
 }
 
@@ -962,13 +994,16 @@ async fn gatt_session(
         // here as is (the write socket reports the payload size). A larger
         // write request would become a long write, split across ATT PDUs.
         let size = frame(notify.mtu().saturating_sub(3));
-        eprintln!("blessh: {name} {addr}: gatt, frame {size}, writes with response");
+        eprintln!(
+            "blessh: {} {addr}: gatt, frame {size}, writes with response",
+            printable(name)
+        );
         let link = Link::new(size, args.window);
         relay_gatt(link, GattRx(notify), RequestTx(chars.rx.clone())).await
     } else {
         let writer = chars.rx.write_io().await?;
         let size = frame(writer.mtu());
-        eprintln!("blessh: {name} {addr}: gatt, frame {size}");
+        eprintln!("blessh: {} {addr}: gatt, frame {size}", printable(name));
         let link = Link::new(size, args.window);
         relay_gatt(link, GattRx(notify), GattTx(Arc::new(writer))).await
     }
@@ -1032,21 +1067,31 @@ fn channel_line(send: u16, receive: u16, usual: u16, chosen: Chosen) -> String {
 enum Opened {
     /// A channel that passed the handshake, and its transport line.
     Channel(bluer::l2cap::Stream, String),
-    /// No channel passed; whether every attempt ended in a stall.
-    None { all_stalled: bool },
+    /// No channel passed, and what a user is told if nothing else is left.
+    None { why: String },
 }
 
 /// Ends the connection attempt when no channel works and INFO says that
 /// the server has no GATT stream to fall back to: the pair has no common
 /// transport, which is not a timeout.
-fn no_gatt_stream(info: &str, all_stalled: bool) -> Result<()> {
+fn no_gatt_stream(info: &str, why: String) -> Result<()> {
     if protocol::info_gatt(info) {
         return Ok(());
     }
-    // This client asked for small SDUs itself; its own stack is not one
-    // that was seen to stall.
-    let client = protocol::Client::default();
-    Err(protocol::no_transport(info, all_stalled, "the server has no GATT stream", &client).into())
+    Err(why.into())
+}
+
+/// An error when INFO says that the server has no GATT stream, for a client
+/// that has no channel to use either: going on through bluetoothd would end
+/// in an error that says nothing.
+fn gatt_stream_offered(info: &str) -> Result<()> {
+    if protocol::info_gatt(info) {
+        return Ok(());
+    }
+    if protocol::info_psms(info).is_empty() {
+        return Err(protocol::NOTHING_OFFERED.into());
+    }
+    Err("the server has no GATT stream, only L2CAP channels".into())
 }
 
 /// Opens the first channel that passes the handshake, in the order that
@@ -1124,8 +1169,7 @@ async fn open_channel(
                 let line = channel_line(send, mtu, args.l2cap_mtu, chosen);
                 return Ok(Opened::Channel(stream, line));
             }
-            Err(channel::ClientError::Refused(r)) => return Err(r.into()),
-            Err(e @ channel::ClientError::NotNow(_)) => return Err(e.to_string().into()),
+            Err(e) if e.ends_connection() => return Err(e.to_string().into()),
             Err(e) => {
                 warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}");
                 let stalled = matches!(e, channel::ClientError::Stalled { .. });
@@ -1134,7 +1178,8 @@ async fn open_channel(
             }
         }
     }
-    Ok(Opened::None { all_stalled })
+    let why = protocol::no_transport(info, all_stalled, "the server has no GATT stream", &client);
+    Ok(Opened::None { why })
 }
 
 /// Relays stdin/stdout over the L2CAP channel; returns the exit code.
@@ -1192,8 +1237,8 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_name, adapter_off, channel_line, eatt_channels, is_candidate, no_adapter,
-        no_gatt_stream, protocol, shared_info, Chosen,
+        adapter_name, adapter_off, channel_line, eatt_channels, gatt_stream_offered, is_candidate,
+        no_adapter, no_gatt_stream, protocol, shared_info, Chosen, DeviceLock,
     };
 
     #[test]
@@ -1290,22 +1335,66 @@ mod tests {
         );
         assert!(!protocol::info_gatt(&mac));
         assert_eq!(shared_info("proto=1;;junk;psm=128"), "proto=1;psm=128");
+        // Nothing in it can look like another line of the file, and a value
+        // that is none stays one.
+        let i = shared_info("proto=1;x=\nconnecting=1;s2c_sdu=64\r;s2c_sdu=48;psm=128;chan=1");
+        assert_eq!(
+            i,
+            "proto=1;x=?connecting=1;s2c_sdu=64?;s2c_sdu=48;psm=128;chan=1"
+        );
+        assert_eq!(protocol::info_s2c_sdu(&i), None);
+    }
+
+    /// What an instance that was killed left in the lock file is of a link
+    /// that is gone; what a live one wrote is not.
+    #[test]
+    fn the_lock_file_outlives_no_link() {
+        let path = std::env::temp_dir().join(format!("blessh-lock-test-{}", std::process::id()));
+        let info = "proto=1;name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0";
+        let enter = || {
+            let f = DeviceLock::open(&path).unwrap();
+            assert!(DeviceLock::join(&f));
+            DeviceLock(Some(f))
+        };
+        let first = enter();
+        first.set_channels(info);
+        let second = enter();
+        assert_eq!(second.channels().as_deref(), Some(info));
+        // The one that read INFO leaves without cleaning up; the link is
+        // still shared.
+        drop(first);
+        let third = enter();
+        assert_eq!(third.channels().as_deref(), Some(info));
+        // All are gone without cleaning up.
+        drop((second, third));
+        let next = enter();
+        assert_eq!(next.channels(), None);
+        assert!(next.last_user());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_server_without_a_gatt_stream_is_not_asked_for_one() {
+        assert!(gatt_stream_offered("").is_ok());
+        assert!(gatt_stream_offered("proto=1;name=pi;psm=128;chan=1").is_ok());
+        for none in ["", ";chan=0;psm=192", ";psm=192", ";psm=0,x;chan=1"] {
+            let e = gatt_stream_offered(&format!("proto=1;name=mac;gatt=0{none}")).unwrap_err();
+            assert_eq!(e.to_string(), protocol::NOTHING_OFFERED, "{none}");
+        }
+        // With `--gatt`.
+        let e = gatt_stream_offered("proto=1;name=mac;psm=192;chan=1;gatt=0").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the server has no GATT stream, only L2CAP channels"
+        );
     }
 
     #[test]
     fn a_server_without_a_gatt_stream_ends_the_attempt_when_no_channel_works() {
-        assert!(no_gatt_stream("proto=1;name=pi;psm=128;chan=1", true).is_ok());
-        let e = no_gatt_stream("proto=1;name=mac;psm=192;chan=1;gatt=0", false).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "no L2CAP channel of the server works, and the server has no GATT stream"
-        );
-        let e = no_gatt_stream("proto=1;psm=192;chan=1;s2c_sdu=64;gatt=0", true).unwrap_err();
-        assert!(
-            e.to_string()
-                .starts_with("every channel stalled, and the server has no GATT stream;"),
-            "{e}"
-        );
+        let why = || "every channel stalled".to_owned();
+        assert!(no_gatt_stream("proto=1;name=pi;psm=128;chan=1", why()).is_ok());
+        let e = no_gatt_stream("proto=1;name=mac;psm=192;chan=1;gatt=0", why()).unwrap_err();
+        assert_eq!(e.to_string(), "every channel stalled");
     }
 
     #[test]
