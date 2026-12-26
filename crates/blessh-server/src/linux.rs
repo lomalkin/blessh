@@ -771,6 +771,10 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     // client that disconnects and connects again for the next session must
     // not lose its new link, which the timer cannot tell from the old one.
     let (left_tx, mut left_rx) = mpsc::unbounded_channel::<Address>();
+    // The device whose session ended last, until a session starts again: a
+    // socket it acquires then is the late write of that session, not a
+    // client that gave up half-way.
+    let mut ended: Option<Address> = None;
     let mut left_watch: Option<JoinHandle<()>> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -887,8 +891,14 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             }
             Some(id) = gone_rx.recv() => {
                 if id == pending.id {
-                    if let Some(addr) = pending.address() {
-                        info!("{addr}: link went down, dropping its half-opened stream");
+                    match pending.address() {
+                        Some(addr) if ended == Some(addr) => {
+                            debug!("{addr}: link went down, dropping what it opened after its session")
+                        }
+                        Some(addr) => {
+                            info!("{addr}: link went down, dropping its half-opened stream")
+                        }
+                        None => {}
                     }
                     pending = Pending::new();
                 }
@@ -896,6 +906,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             done = async { (&mut active.as_mut().unwrap().1).await }, if active.is_some() => {
                 let (addr, _) = active.take().unwrap();
                 debug!("{addr}: session task finished");
+                ended = Some(addr);
                 let done = done.unwrap_or(SessionEnd { disconnect: false, notify: None });
                 parked = done.notify;
                 if done.disconnect {
@@ -990,6 +1001,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             let adapter = adapter.clone();
             let args = args.clone();
             let shutdown = shutdown_rx.clone();
+            ended = None;
             active = Some((
                 addr,
                 tokio::spawn(async move {
