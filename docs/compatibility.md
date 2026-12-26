@@ -38,8 +38,9 @@ under this name; what came before is not counted.
 ## How the protocol grows
 
 * **INFO keys** may be added; `proto` and `name` stay. `mtu`, `busy`,
-  `psm`, `chan` and `gatt` have been there since 0.2.0; none was added
-  since.
+  `psm`, `chan` and `gatt` have been there since 0.2.0. `sdu`, `dle` and
+  `small` came after 0.3.5: hints for the first attempt, which a client
+  that does not know them does without at the price of a slower start.
 * **Channels** may be added to the `psm` list or reordered; clients try
   them in order and must accept any number.
 * **Characteristics** may be added; existing UUIDs and properties stay.

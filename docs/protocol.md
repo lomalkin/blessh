@@ -40,6 +40,11 @@ A server:
   stream MUST say so with `gatt=0`. A server SHOULD serve the GATT stream:
   clients without L2CAP (web, Windows, Android before 10) have nothing
   else.
+* SHOULD say in INFO what a client needs to choose a channel that does
+  not stall: `sdu=small` when its Bluetooth stack needs it, `dle=0` when
+  its controller has no LE Data Length Extension, and `small` when it
+  offers a channel with a small receive MTU
+  ([Choosing the channel](#choosing-the-channel)).
 * MUST carry one SSH session per channel, as plain bytes to an SSH server
   that uses the host's SSH configuration and host keys, and MUST end that
   session when the channel or the link goes away
@@ -57,6 +62,9 @@ A client:
   in the listed order, run the handshake, and on a stall go on to the next
   one ([Channel handshake](#channel-handshake)). It MUST fall back to the
   GATT stream after the channels, unless INFO has `gatt=0`.
+* SHOULD start with the attempt that INFO and its own controller point
+  to, and SHOULD NOT carry over from an earlier session which attempt
+  worked ([Choosing the channel](#choosing-the-channel)).
 * MUST, on the GATT stream, follow the [client rules](#client-rules) and
   not subscribe while INFO has `busy=1`.
 * MUST pass the SSH bytes unchanged and leave authentication to SSH; it
@@ -128,6 +136,9 @@ INFO keys; clients ignore unknown keys:
 | `chan` | version of the channel handshake the server speaks (`1`); present with `psm`. Clients that do not know the version use the GATT stream |
 | `busy` | `1` while another device holds the GATT stream; absent otherwise. Concerns the GATT stream only |
 | `gatt` | `0` when the server does not serve the GATT stream (a macOS server); absent otherwise |
+| `sdu` | `small` when the server's Bluetooth stack stalls sending large SDUs to a peer whose controller has no LE Data Length Extension; absent otherwise ([Choosing the channel](#choosing-the-channel)) |
+| `dle` | `0` when the server's controller has no LE Data Length Extension; absent when it has it or the server cannot tell |
+| `small` | decimal PSM of the channel whose receive MTU is small, one of those in `psm`; absent when the server offers no such channel |
 
 The value can be longer than one ATT PDU; the server serves long reads
 (Read Blob) from the requested offset.
@@ -141,12 +152,12 @@ The server listens on LE credit based connection-oriented channels with
 dynamic PSMs (0x80 to 0xFF, assigned at start-up) and security level low:
 the client connects without pairing or encryption. A Linux server offers
 two channels that differ only in the server's receive MTU: 1024 bytes,
-then 64 bytes (`--l2cap-mtu`, `--l2cap-small-mtu`). The second one exists
-for pairs of Bluetooth stacks whose flow control stalls on large SDUs over
-links without LE Data Length Extension (seen between macOS and a Linux
-server whose controller has a 27-byte LE buffer); it is slow, so clients
-use it only when the first one fails the handshake. A macOS server cannot
-choose its MTU and offers one channel.
+then 64 bytes (`--l2cap-mtu`, `--l2cap-small-mtu`), and names the second
+in INFO `small`. It exists for senders that stall on large SDUs
+([Choosing the channel](#choosing-the-channel)); it is slow, so a client
+uses it first only when that section says so, and otherwise when the
+first one fails the handshake. A macOS server cannot choose its MTU and
+offers one channel.
 
 A channel is one session. It starts with the handshake below, then
 carries the SSH connection in both directions, nothing else: the client's
@@ -183,9 +194,8 @@ option = type:u8 len:u8 value
 
 The client checks that the echo matches. If the reply or the echo stops
 coming for 3 seconds (`--stall-timeout`), the channel counts as stalled:
-the client closes it and tries the server's next channel. A client that
-can choose its receive MTU (Linux) then tries each channel again with a
-receive MTU of 64, for the same stall in the other direction. Last comes
+the client closes it and makes its next attempt
+([Choosing the channel](#choosing-the-channel)). Last comes
 the GATT stream, where the platform has one and the server serves it. A refusal ends the attempt: the limit
 applies to every channel. The server waits 10 seconds for a hello and
 closes channels that send something else.
@@ -203,6 +213,66 @@ hello, probe "abcd"         : 42 4c 53 48 01 00 04 00 00 00 61 62 63 64
 reply, accepted             : 42 4c 53 48 01 00 04 00 00 00   (then the echo 61 62 63 64)
 reply, refused "busy"       : 42 4c 53 48 01 01 00 00 06 00 01 04 62 75 73 79
 ```
+
+
+### Choosing the channel
+
+Some Bluetooth stacks stall when they send a large SDU to a peer whose
+controller has no LE Data Length Extension (LE feature bit 5): nothing
+arrives, in either role, until the receiver asks for small SDUs. The
+handshake catches it, at the price of the stall timeout. So that a pair
+which is known to stall does not pay that price at every session, each
+side says what it knows about itself, and the client starts with the
+attempt that fits.
+
+An attempt is one channel of the server and, for a client that can choose
+it, the client's receive MTU: its usual one, or a small one of 64 bytes.
+The attempts and their default order are: every channel in the order of
+`psm` with the usual receive MTU, then, for a client that can choose,
+every channel again with the small receive MTU.
+
+Before its first attempt a client moves one attempt to the front:
+
+* **The server's sending would stall.** INFO has `sdu=small`, the client
+  knows that its own controller has no LE Data Length Extension, and it
+  can choose its receive MTU: it SHOULD start with the small receive MTU
+  on the first channel.
+* **The client's sending would stall.** The client's own stack is one for
+  which a server would say `sdu=small`, and INFO has `dle=0` and `small`:
+  it SHOULD start with the channel named by `small`.
+
+Everything else stays in the default order behind that attempt, so a
+server that says nothing, a client that cannot ask its controller, and a
+pair for which the hints are wrong all still connect; they pay one stall
+timeout for each attempt that stalls. A client that cannot tell whether
+its controller has the extension acts as if it had.
+
+A client SHOULD NOT remember from one session to the next which attempt
+worked. A remembered attempt keeps being right after the reason for it
+is gone (one stalled handshake, another adapter, another machine at the
+same address), and a small receive MTU that is not needed makes bulk
+data many times slower without any sign of it.
+
+A server:
+
+* SHOULD send `sdu=small` when its stack is known to stall this way.
+* SHOULD send `dle=0` when it knows that its controller has no LE Data
+  Length Extension, and MUST NOT send it otherwise.
+* SHOULD send `small` when it offers a channel with a receive MTU of 64
+  bytes or less.
+
+Platform notes. The one stack known to stall is Apple's CoreBluetooth:
+as a server and as a client, towards a controller with 27-byte LE
+packets, the first large SDU never arrives, also with the stall timeout
+raised to 30 seconds; with SDUs of 64 bytes the session works, and bulk
+data in that direction is slow (0.4 to 1 KB/s). A macOS server therefore
+sends `sdu=small`, and a macOS client starts with the `small` channel of
+a server that says `dle=0`. Linux stacks were not seen to stall as
+senders; the Android client passed the handshake and its sessions on the
+first channel of such servers. A Linux program without privileges cannot
+read the LE features of its controller; it reads the supported commands
+instead (Read Local Supported Commands), where a controller with the
+extension lists the LE data length commands.
 
 ### Lifetime
 
