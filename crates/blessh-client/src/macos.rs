@@ -245,7 +245,10 @@ fn open(
         crate::cache::put_device(n, &found.id);
     }
     info!("server info: {}", printable(&info));
-    let psms = protocol::info_psms(&info);
+    // CoreBluetooth stalls sending large SDUs to a controller without LE
+    // Data Length Extension: for a server that says it has none, the
+    // channel with the smallest receive MTU comes first.
+    let psms = protocol::channel_order(&info);
     if psms.is_empty() {
         return Err(io::Error::other(
             "the server offers no L2CAP channel; the GATT stream is not available on macOS yet",
@@ -301,10 +304,9 @@ async fn open_channel(
     psms: &[u16],
     args: &ProxyArgs,
 ) -> Result<(Central, L2capStream, u16)> {
-    let attempts = crate::cache::order(&found.id, psms.iter().map(|p| (*p, 0)).collect());
     let _opening = crate::cache::OpenLock::take(&found.id).await;
-    for (i, &(psm, _)) in attempts.iter().enumerate() {
-        let next = if i + 1 < attempts.len() {
+    for (i, &psm) in psms.iter().enumerate() {
+        let next = if i + 1 < psms.len() {
             "trying the next channel"
         } else {
             "no channel left"
@@ -336,7 +338,6 @@ async fn open_channel(
                     ok.version,
                     ok.elapsed.as_millis()
                 );
-                crate::cache::put(&found.id, psm, 0);
                 return Ok((central, stream, psm));
             }
             Err(channel::ClientError::Refused(r)) => return Err(r.into()),
@@ -350,6 +351,7 @@ async fn open_channel(
 }
 
 async fn proxy_async(args: ProxyArgs) -> Result<i32> {
+    crate::cache::remove_channels();
     if args.gatt {
         return Err("the GATT stream is not available on macOS yet".into());
     }

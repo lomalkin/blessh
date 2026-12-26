@@ -178,7 +178,7 @@ More: [docs/client.md](docs/client.md).
 | Shown in Bluetooth device lists | no; `BLESSH_DISCOVERABLE=yes` shows it | always (macOS decides) |
 | Server state | `blessh server status` | `blessh server status` |
 | Server log | `journalctl -u blessh-server -u 'blessh-session@*'` | `$(brew --prefix)/var/log/blessh.log` |
-| Client cache | `~/.cache/blessh/` | `~/.cache/blessh/` |
+| Client cache | — | `~/.cache/blessh/devices` |
 
 # Documentation
 

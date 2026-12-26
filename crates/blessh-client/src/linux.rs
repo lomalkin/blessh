@@ -566,9 +566,15 @@ impl DeviceLock {
 
     /// The channels another blessh that uses the device now has written.
     fn psms(&self) -> Vec<u16> {
-        self.read()
+        self.channels()
             .map(|s| protocol::info_psms(&s))
             .unwrap_or_default()
+    }
+
+    /// What another blessh that uses the device now has written about the
+    /// server's channels, in the form of INFO.
+    fn channels(&self) -> Option<String> {
+        self.read().filter(|s| !protocol::info_psms(s).is_empty())
     }
 
     /// Whether another blessh is still making the link.
@@ -601,9 +607,10 @@ impl DeviceLock {
         }
     }
 
-    fn set_psms(&self, psms: &[u16]) {
-        let list: Vec<String> = psms.iter().map(u16::to_string).collect();
-        self.write(&format!("psm={};chan={}", list.join(","), channel::VERSION));
+    /// Writes what `info` says about the server's channels and about the
+    /// attempt to start with.
+    fn set_channels(&self, info: &str) {
+        self.write(&shared_channels(info));
     }
 
     /// Notes that this process is about to make the link; the PSM replaces
@@ -668,6 +675,21 @@ async fn connect_through_bluetoothd(dev: &Device) -> Result<()> {
 
 /// With `--device`, the server on that device must still have the name
 /// it was chosen by.
+/// The part of INFO that instances of blessh on one link share: the
+/// channels and what decides the first attempt on them.
+fn shared_channels(info: &str) -> String {
+    let list: Vec<String> = protocol::info_psms(info)
+        .iter()
+        .map(u16::to_string)
+        .collect();
+    let small = if protocol::info_small_s2c_sdu(info) {
+        ";s2c_sdu=small"
+    } else {
+        ""
+    };
+    format!("psm={};chan={}{small}", list.join(","), channel::VERSION)
+}
+
 fn check_name(info: &str, args: &ProxyArgs) -> Result<()> {
     if let (Some(device), Some(target)) = (&args.device, &args.target) {
         let n = protocol::info_value(info, "name").unwrap_or_default();
@@ -679,8 +701,10 @@ fn check_name(info: &str, args: &ProxyArgs) -> Result<()> {
 }
 
 async fn proxy_async(args: ProxyArgs) -> Result<i32> {
+    crate::cache::remove_channels();
     let adapter = adapter(args.adapter.as_deref()).await?;
     let local = adapter.address().await?;
+    let hci = blessh_ble::hci::index(adapter.name());
     let Some(found) = find(
         &adapter,
         local,
@@ -702,7 +726,7 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
         found.link.is_none() && dev.is_connected().await.unwrap_or(false) && !others_use(addr);
     let lock = DeviceLock::shared(addr).await;
     info!("connecting to {addr}");
-    let result = session(local, found, &args, &lock).await;
+    let result = session(local, hci, found, &args, &lock).await;
     if args.keep_link {
         tokio::time::sleep(KEEP_LINK).await;
     } else if lock.last_user() && !foreign && dev.is_connected().await.unwrap_or(false) {
@@ -714,15 +738,21 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
 }
 
 /// Runs the session over the best transport the server offers.
-async fn session(local: Address, found: Found, args: &ProxyArgs, lock: &DeviceLock) -> Result<i32> {
+async fn session(
+    local: Address,
+    hci: Option<u16>,
+    found: Found,
+    args: &ProxyArgs,
+    lock: &DeviceLock,
+) -> Result<i32> {
     let Found { dev, link } = found;
     let addr = dev.address();
     let bluez_name = dev.name().await.ok().flatten().unwrap_or_default();
     if args.gatt {
-        return bluetoothd_session(local, &dev, args, &bluez_name, None).await;
+        return bluetoothd_session(local, hci, &dev, args, &bluez_name, None).await;
     }
-    let (link, info, shared_psms) = match link {
-        Some((link, info)) => (Some(link), Some(info), Vec::new()),
+    let (link, info, shared) = match link {
+        Some((link, info)) => (Some(link), Some(info), None),
         None => {
             // EBUSY: this machine already has an ATT channel to the server.
             // Another blessh made the link and shares its PSM (or is still
@@ -732,20 +762,19 @@ async fn session(local: Address, found: Found, args: &ProxyArgs, lock: &DeviceLo
             let start = tokio::time::Instant::now();
             loop {
                 match probe(local, &dev).await {
-                    Ok((link, info)) => break (Some(link), Some(info), Vec::new()),
+                    Ok((link, info)) => break (Some(link), Some(info), None),
                     Err(e) if is_busy(e.as_ref()) => {}
                     Err(e) => return Err(format!("{addr}: {e}").into()),
                 }
-                let p = lock.psms();
-                if !p.is_empty() {
-                    debug!("{addr}: the link is shared, channels {p:?} from another blessh");
-                    break (None, None, p);
+                if let Some(c) = lock.channels() {
+                    debug!("{addr}: the link is shared, channels from another blessh: {c}");
+                    break (None, None, Some(c));
                 }
                 let waited = start.elapsed();
                 if waited > PSM_WAIT && !(lock.connecting() && waited < LINK_TIMEOUT + ATT_TIMEOUT)
                 {
                     debug!("{addr}: bluetoothd holds the link");
-                    return bluetoothd_session(local, &dev, args, &bluez_name, None).await;
+                    return bluetoothd_session(local, hci, &dev, args, &bluez_name, None).await;
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
@@ -759,17 +788,17 @@ async fn session(local: Address, found: Found, args: &ProxyArgs, lock: &DeviceLo
         info!("server info: {}", printable(i));
         check_name(i, args)?;
     }
-    let psms = match &info {
-        Some(i) => protocol::info_psms(i),
-        None => shared_psms,
-    };
-    if !psms.is_empty() {
-        lock.set_psms(&psms);
+    // What is known about the server's channels: its INFO, or what the
+    // blessh that read it shares.
+    let channels = info.clone().or(shared).unwrap_or_default();
+    if !protocol::info_psms(&channels).is_empty() {
+        lock.set_channels(&channels);
         let peer_type = dev.address_type().await?;
-        if let Some(stream) = open_channel(local, addr, peer_type, &psms, args).await? {
+        if let Some((stream, how)) =
+            open_channel(local, hci, addr, peer_type, &channels, args).await?
+        {
             {
-                let mtu = stream.as_ref().send_mtu().unwrap_or(0);
-                eprintln!("blessh: {name} {addr}: l2cap, mtu {mtu}");
+                eprintln!("blessh: {name} {addr}: {how}");
                 // The link stays up and the server's bluetoothd keeps
                 // getting answers while the ATT channel is served.
                 let link = link.map(Arc::new);
@@ -812,7 +841,7 @@ async fn session(local: Address, found: Found, args: &ProxyArgs, lock: &DeviceLo
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    bluetoothd_session(local, &dev, args, &name, info).await
+    bluetoothd_session(local, hci, &dev, args, &name, info).await
 }
 
 /// Closes a link this process made. With `disconnect`, the link is taken
@@ -855,6 +884,7 @@ fn is_busy(e: &(dyn Error + 'static)) -> bool {
 /// server offers one, else the GATT stream.
 async fn bluetoothd_session(
     local: Address,
+    hci: Option<u16>,
     dev: &Device,
     args: &ProxyArgs,
     name: &str,
@@ -880,12 +910,13 @@ async fn bluetoothd_session(
         },
         (None, None) => None,
     };
-    let psms = info.as_deref().map(protocol::info_psms).unwrap_or_default();
-    if !psms.is_empty() && !args.gatt {
+    let channels = info.as_deref().unwrap_or_default();
+    if !protocol::info_psms(channels).is_empty() && !args.gatt {
         let peer_type = dev.address_type().await?;
-        if let Some(stream) = open_channel(local, addr, peer_type, &psms, args).await? {
-            let mtu = stream.as_ref().send_mtu().unwrap_or(0);
-            eprintln!("blessh: {name} {addr}: l2cap, mtu {mtu}");
+        if let Some((stream, how)) =
+            open_channel(local, hci, addr, peer_type, channels, args).await?
+        {
+            eprintln!("blessh: {name} {addr}: {how}");
             return relay_channel(stream).await;
         }
         if info.as_deref().is_some_and(|i| !protocol::info_gatt(i)) {
@@ -937,28 +968,84 @@ async fn gatt_session(
     }
 }
 
-/// Receive MTU of the client's last attempts on each channel: small SDUs
-/// from the server avoid the flow control stall some sending stacks
-/// (CoreBluetooth) run into towards receivers without LE Data Length
-/// Extension.
-const SMALL_MTU: u16 = 64;
+/// How long the controller has to answer; it answers in milliseconds.
+const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Opens the first channel that passes the handshake: each of the
-/// server's channels with the client's receive MTU, then each with a small
-/// one. None if none does; an error if the server refuses the session.
+/// Whether the controller of adapter `hci` has the LE Data Length
+/// Extension; None when it cannot be asked.
+async fn data_length_extension(hci: Option<u16>) -> Option<bool> {
+    let index = hci?;
+    let asked = tokio::task::spawn_blocking(move || {
+        blessh_ble::hci::has_data_length_extension(index, CONTROLLER_TIMEOUT)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    match asked {
+        Ok(dle) => {
+            let has = if dle { "has" } else { "has no" };
+            debug!("hci{index}: the controller {has} LE Data Length Extension");
+            Some(dle)
+        }
+        Err(e) => {
+            debug!("hci{index}: cannot ask the controller for its commands: {e}");
+            None
+        }
+    }
+}
+
+/// Why the channel of a session is the one it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chosen {
+    /// The first attempt in the default order.
+    Default,
+    /// The first attempt, moved to the front by INFO and this controller.
+    Hinted,
+    /// A later attempt; whether the first one stalled or failed otherwise.
+    Fallback { stalled: bool },
+}
+
+/// The transport line for a channel: its MTU for sending, and what is
+/// not the usual about it. `receive` is the receive MTU this client chose,
+/// `usual` the one it chooses by default.
+fn channel_line(send: u16, receive: u16, usual: u16, chosen: Chosen) -> String {
+    let receiving = if receive < usual {
+        format!(", receive mtu {receive}")
+    } else {
+        String::new()
+    };
+    let why = match chosen {
+        Chosen::Default => "",
+        Chosen::Hinted => " (this controller has no Data Length Extension)",
+        Chosen::Fallback { stalled: true } => " (fallback: the first attempt stalled)",
+        Chosen::Fallback { stalled: false } => " (fallback: the first attempt failed)",
+    };
+    format!("l2cap, mtu {send}{receiving}{why}")
+}
+
+/// Opens the first channel that passes the handshake, in the order that
+/// `info` and this machine's controller give (docs/protocol.md, "Choosing
+/// the channel"): each of the server's channels with the client's receive
+/// MTU, then each with a small one, or the small one first for a pair
+/// that is known to stall. Returns the channel and its transport line.
+/// None if no channel passes; an error if the server refuses the session.
 async fn open_channel(
     local: Address,
+    hci: Option<u16>,
     addr: Address,
     peer_type: bluer::AddressType,
-    psms: &[u16],
+    info: &str,
     args: &ProxyArgs,
-) -> Result<Option<bluer::l2cap::Stream>> {
-    let mut attempts: Vec<(u16, u16)> = psms.iter().map(|p| (*p, args.l2cap_mtu)).collect();
-    if args.l2cap_mtu > SMALL_MTU {
-        attempts.extend(psms.iter().map(|p| (*p, SMALL_MTU)));
-    }
-    let attempts = crate::cache::order(&addr.to_string(), attempts);
+) -> Result<Option<(bluer::l2cap::Stream, String)>> {
+    // The controller's answer matters only for a server that says so.
+    let dle = if protocol::info_small_s2c_sdu(info) && args.l2cap_mtu > protocol::SMALL_MTU {
+        data_length_extension(hci).await
+    } else {
+        None
+    };
+    let attempts = protocol::attempts(info, args.l2cap_mtu, dle);
+    let hinted = attempts != protocol::attempts(info, args.l2cap_mtu, None);
     let total = attempts.len();
+    let mut first_stalled = None;
     let _opening = crate::cache::OpenLock::take(&addr.to_string()).await;
     for (i, (psm, mtu)) in attempts.into_iter().enumerate() {
         let next = if i + 1 < total {
@@ -973,6 +1060,7 @@ async fn open_channel(
                 Ok(s) => s,
                 Err(e) => {
                     warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}");
+                    first_stalled.get_or_insert(false);
                     continue;
                 }
             };
@@ -989,11 +1077,20 @@ async fn open_channel(
                     ok.version,
                     ok.elapsed.as_millis()
                 );
-                crate::cache::put(&addr.to_string(), psm, mtu);
-                return Ok(Some(stream));
+                let chosen = match first_stalled {
+                    Some(stalled) => Chosen::Fallback { stalled },
+                    None if hinted => Chosen::Hinted,
+                    None => Chosen::Default,
+                };
+                let send = stream.as_ref().send_mtu().unwrap_or(0);
+                let line = channel_line(send, mtu, args.l2cap_mtu, chosen);
+                return Ok(Some((stream, line)));
             }
             Err(channel::ClientError::Refused(r)) => return Err(r.into()),
-            Err(e) => warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}"),
+            Err(e) => {
+                warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}");
+                first_stalled.get_or_insert(matches!(e, channel::ClientError::Stalled { .. }));
+            }
         }
     }
     Ok(None)
@@ -1053,7 +1150,10 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_name, adapter_off, eatt_channels, is_candidate, no_adapter};
+    use super::{
+        adapter_name, adapter_off, channel_line, eatt_channels, is_candidate, no_adapter,
+        protocol, shared_channels, Chosen,
+    };
 
     #[test]
     fn the_adapter_option_wins_over_the_variable() {
@@ -1095,6 +1195,49 @@ mod tests {
             adapter_off("hci0", "why", &["hci1".to_owned()]),
             "Bluetooth adapter hci0 is off: why\n\
              other adapters: hci1; choose one with --adapter or BLESSH_ADAPTER"
+        );
+    }
+
+    #[test]
+    fn the_transport_line_says_what_is_not_usual() {
+        assert_eq!(
+            channel_line(1024, 1024, 1024, Chosen::Default),
+            "l2cap, mtu 1024"
+        );
+        assert_eq!(
+            channel_line(1251, 64, 1024, Chosen::Hinted),
+            "l2cap, mtu 1251, receive mtu 64 (this controller has no Data Length Extension)"
+        );
+        assert_eq!(
+            channel_line(64, 1024, 1024, Chosen::Fallback { stalled: true }),
+            "l2cap, mtu 64 (fallback: the first attempt stalled)"
+        );
+        assert_eq!(
+            channel_line(1024, 64, 1024, Chosen::Fallback { stalled: true }),
+            "l2cap, mtu 1024, receive mtu 64 (fallback: the first attempt stalled)"
+        );
+        assert_eq!(
+            channel_line(1024, 1024, 1024, Chosen::Fallback { stalled: false }),
+            "l2cap, mtu 1024 (fallback: the first attempt failed)"
+        );
+        // A receive MTU the user set is the usual one.
+        assert_eq!(
+            channel_line(1024, 48, 48, Chosen::Default),
+            "l2cap, mtu 1024"
+        );
+    }
+
+    #[test]
+    fn instances_on_one_link_share_the_channels_and_the_hint() {
+        assert_eq!(
+            shared_channels("proto=1;name=pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"),
+            "psm=128,129;chan=1"
+        );
+        let mac = shared_channels("proto=1;name=mac;mtu=515;psm=192;chan=1;s2c_sdu=small;gatt=0");
+        assert_eq!(mac, "psm=192;chan=1;s2c_sdu=small");
+        assert_eq!(
+            protocol::attempts(&mac, 1024, Some(false)),
+            vec![(192, 64), (192, 1024)]
         );
     }
 
