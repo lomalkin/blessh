@@ -287,8 +287,8 @@ option = type:u8 len:u8 value
   table of statuses below.
 - `options`: at most 1024 bytes. The options of a hello and those of a
   reply are numbered apart: a type means one thing in a hello and may
-  mean another in a reply. Defined: in replies, type 1, the reason
-  (UTF-8); in hellos, none yet. Receivers ignore types they do not
+  mean another in a reply. Defined: in replies of any status but 0, type 1,
+  the reason (UTF-8); in hellos, none yet. Receivers ignore types they do not
   know, so later versions can add options without breaking older peers.
 - `probe`: `probe_len` bytes (at most 8192) of any content; clients send
   2048, about the size of an SSH key exchange init, the first large message
