@@ -200,13 +200,35 @@ fn is_address(target: &str) -> bool {
 
 /// Name under which ssh stores the server's host key: the advertised name
 /// or the address, so that it does not depend on the user name or on the
-/// way the server was selected.
+/// way the server was selected. In one form, lower case and without a
+/// trailing dot, since names that differ in these are the same name; ssh
+/// looks known hosts up without regard to case.
 pub fn host_key_alias(target: &str) -> String {
     if is_address(target) {
         format!("blessh-{}", target.to_ascii_lowercase().replace(':', ""))
     } else {
-        format!("blessh-{target}")
+        let name = target.strip_suffix('.').unwrap_or(target);
+        format!("blessh-{}", name.to_ascii_lowercase())
     }
+}
+
+/// The alias that versions before 0.4.0 made of a name with a trailing dot,
+/// if ssh knows a key under it and none under the present one.
+fn old_alias(target: &str) -> Option<String> {
+    if !target.ends_with('.') {
+        return None;
+    }
+    let known = |alias: &str| {
+        Command::new("ssh-keygen")
+            .args(["-F", alias])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let old = format!("blessh-{target}");
+    (!known(&host_key_alias(target)) && known(&old)).then_some(old)
 }
 
 /// Whether the arguments already set an ssh option, as `-oName=value`,
@@ -325,7 +347,8 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
     let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
     if !sets_option(args, "HostKeyAlias") {
         own.push("-o".into());
-        own.push(format!("HostKeyAlias={}", host_key_alias(&target)));
+        let alias = old_alias(&target).unwrap_or_else(|| host_key_alias(&target));
+        own.push(format!("HostKeyAlias={alias}"));
     }
     // BLE is slow: compress unless told otherwise.
     if !sets_option(args, "Compression") {
@@ -393,7 +416,9 @@ mod tests {
         assert_eq!(target_of("my-pi"), "my-pi");
         assert_eq!(target_of("ssh://alice@my-pi:22"), "my-pi");
         assert_eq!(target_of("alice@AA:BB:CC:DD:EE:FF"), "AA:BB:CC:DD:EE:FF");
-        assert_eq!(host_key_alias("my-pi"), "blessh-my-pi");
+        for same in ["my-pi", "My-Pi", "my-pi.", "MY-PI."] {
+            assert_eq!(host_key_alias(same), "blessh-my-pi");
+        }
         assert_eq!(host_key_alias("AA:BB:CC:DD:EE:FF"), "blessh-aabbccddeeff");
     }
 
