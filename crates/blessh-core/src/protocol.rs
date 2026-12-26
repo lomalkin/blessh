@@ -364,7 +364,7 @@ pub fn info(name: &str, mtu: u16, busy: bool, psms: &[u16], hints: &Hints) -> St
 /// Longest INFO value: the limit of an attribute value.
 pub const MAX_INFO: usize = 512;
 
-/// Value of a key in an INFO value.
+/// Value of a key in an INFO value; of a key that occurs twice, the first.
 pub fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
     info.split(';')
         .filter_map(|kv| kv.split_once('='))
@@ -402,7 +402,10 @@ pub fn info_dle(info: &str) -> bool {
 pub const MIN_MTU: u16 = 23;
 
 /// A receive MTU of at most this many bytes is a small one: SDUs of this
-/// size were seen to pass where large ones stall.
+/// size were seen to pass where large ones stall. It is what a client asks
+/// for in its second round when INFO has no `s2c_sdu`, what makes a channel
+/// of `psm_mtu` one for a sender that stalls, and what gives an attempt
+/// the short probe.
 pub const SMALL_MTU: u16 = 64;
 
 /// A client uses at most this many of the server's channels: INFO comes
@@ -412,11 +415,11 @@ pub const MAX_CHANNELS: usize = 4;
 
 /// The `s2c_sdu` of INFO: the largest SDU a client whose controller has no
 /// LE Data Length Extension should ask this server for. None when INFO
-/// has no such key or a value that is no small receive MTU.
+/// has no such key or a value that is no receive MTU.
 pub fn info_s2c_sdu(info: &str) -> Option<u16> {
     info_value(info, "s2c_sdu")
         .and_then(number)
-        .filter(|n| (MIN_MTU..=SMALL_MTU).contains(n))
+        .filter(|n| *n >= MIN_MTU)
 }
 
 /// The server's L2CAP channels from an INFO value, in the order of `psm`,
@@ -477,8 +480,9 @@ pub struct Attempt {
     pub psm: u16,
     /// The receive MTU the client asks for; None when it cannot choose.
     pub receive_mtu: Option<u16>,
-    /// The smaller of the two receive MTUs of the attempt when the SDUs
-    /// are small in a direction: the size of a probe of one SDU.
+    /// The smaller of the two receive MTUs of the attempt that are at most
+    /// `SMALL_MTU`, when one is: the size of a probe of one SDU. A receive
+    /// MTU above that, hinted by `s2c_sdu` or not, gets the usual probe.
     pub small: Option<u16>,
 }
 
@@ -497,17 +501,18 @@ impl std::fmt::Display for Attempt {
 ///
 /// By default every channel of INFO with the client's usual receive MTU,
 /// then, for a client that chooses its receive MTU, every channel with the
-/// small one: the `s2c_sdu` of INFO, or `SMALL_MTU`. The first attempt has
-/// the channel of the second rule and the receive MTU of the first:
+/// reduced one: the `s2c_sdu` of INFO, or `SMALL_MTU`, if that is below the
+/// usual one. The first attempt has the channel of the second rule and the
+/// receive MTU of the first:
 ///
-/// * the small receive MTU when INFO has `s2c_sdu` and the client's
+/// * the reduced receive MTU when INFO has `s2c_sdu` and the client's
 ///   controller is known to have no LE Data Length Extension;
 /// * the first channel whose `psm_mtu` is small when the client's own
 ///   stack stalls and INFO says `dle=0`.
 pub fn attempts(info: &str, client: &Client) -> (Vec<Attempt>, bool) {
     let channels = info_channels(info);
     let hint = info_s2c_sdu(info);
-    let small = hint.unwrap_or(SMALL_MTU);
+    let reduced = hint.unwrap_or(SMALL_MTU);
     let attempt = |(psm, theirs): &(u16, Option<u16>), ours: Option<u16>| Attempt {
         psm: *psm,
         receive_mtu: ours,
@@ -521,9 +526,9 @@ pub fn attempts(info: &str, client: &Client) -> (Vec<Attempt>, bool) {
         .iter()
         .map(|c| attempt(c, client.receive_mtu))
         .collect();
-    let second = client.receive_mtu.filter(|usual| *usual > small);
+    let second = client.receive_mtu.filter(|usual| *usual > reduced);
     if second.is_some() {
-        list.extend(channels.iter().map(|c| attempt(c, Some(small))));
+        list.extend(channels.iter().map(|c| attempt(c, Some(reduced))));
     }
     let channel = if client.stalls && !info_dle(info) {
         channels
@@ -651,7 +656,7 @@ mod info_tests {
         let all = Hints {
             psm_mtu: &[65535, 65535],
             no_dle: true,
-            s2c_sdu: Some(64),
+            s2c_sdu: Some(65535),
         };
         let longest = info(&"n".repeat(29), 65535, true, &[65535, 65535], &all);
         assert!(longest.len() + ";gatt=0".len() <= MAX_INFO, "{longest}");
@@ -667,10 +672,12 @@ mod info_tests {
         assert_eq!(info_s2c_sdu("proto=1;name=mac;s2c_sdu=64;gatt=0"), Some(64));
         assert_eq!(info_s2c_sdu("proto=1;name=mac;s2c_sdu=23"), Some(23));
         // Values this client does not understand mean what absence means.
-        for v in [
-            "small", "", "0", "22", "65", "1024", "+64", " 64", "64 ", "0x40",
-        ] {
+        for v in ["small", "", "0", "22", "+64", " 64", "64 ", "0x40", "65536"] {
             assert_eq!(info_s2c_sdu(&format!("proto=1;s2c_sdu={v}")), None, "{v:?}");
+        }
+        // Any receive MTU is a value, not only a small one.
+        for n in [65, 200, 1024, 65535] {
+            assert_eq!(info_s2c_sdu(&format!("proto=1;s2c_sdu={n}")), Some(n));
         }
         assert_eq!(info_s2c_sdu("proto=1;s2c_sdu=00064"), Some(64));
         assert_eq!(info_s2c_sdu("proto=1;s2c_sdu=000064"), None);
@@ -759,7 +766,7 @@ mod info_tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 37, "test vectors read from the document");
+        assert_eq!(checked, 42, "test vectors read from the document");
     }
 
     #[test]
@@ -833,6 +840,42 @@ mod info_tests {
             vec![None, Some(64)]
         );
         assert_eq!(small("proto=1;psm=128,129;chan=1", 'P'), vec![None, None]);
+        // A hinted receive MTU above the small one does not shorten the
+        // probe; a small channel still does.
+        assert_eq!(
+            small("proto=1;psm=192;chan=1;s2c_sdu=200", 'N'),
+            vec![None, None]
+        );
+        assert_eq!(
+            small("proto=1;psm=192;chan=1;s2c_sdu=200;psm_mtu=64", 'N'),
+            vec![Some(64), Some(64)]
+        );
+        assert_eq!(
+            small("proto=1;psm=192;chan=1;s2c_sdu=48", 'N'),
+            vec![Some(48), None]
+        );
+    }
+
+    #[test]
+    fn a_hinted_receive_mtu_is_the_smaller_of_the_hint_and_the_usual_one() {
+        let n = client('N');
+        assert_eq!(
+            order("proto=1;psm=192;chan=1;s2c_sdu=200", 'N'),
+            "192/200 192/1024"
+        );
+        assert!(attempts("proto=1;psm=192;chan=1;s2c_sdu=200", &n).1);
+        // Not below the usual one: the usual one only, and no hint to name.
+        for hint in [1024, 2048, 65535] {
+            let info = format!("proto=1;psm=192;chan=1;s2c_sdu={hint}");
+            assert_eq!(order(&info, 'N'), "192/1024", "{hint}");
+            assert!(!attempts(&info, &n).1, "{hint}");
+        }
+        // Below the smallest MTU of a channel: no hint at all.
+        assert_eq!(
+            order("proto=1;psm=192;chan=1;s2c_sdu=22", 'N'),
+            "192/1024 192/64"
+        );
+        assert!(!attempts("proto=1;psm=192;chan=1;s2c_sdu=22", &n).1);
     }
 
     #[test]
@@ -920,6 +963,23 @@ mod info_tests {
         assert_eq!(super::info_value(i, "name"), Some("a=b"));
         assert_eq!(info_psms(i), vec![128]);
         assert_eq!(super::info_value(i, "junk"), None);
+    }
+
+    /// A server sends no key twice; of one that comes twice, the first
+    /// occurrence counts.
+    #[test]
+    fn the_first_occurrence_of_a_key_wins() {
+        let i = "proto=1;name=a;psm=128;chan=1;psm=129;name=b;busy=0;busy=1;dle=0;dle=1";
+        assert_eq!(super::info_value(i, "name"), Some("a"));
+        assert_eq!(info_psms(i), vec![128]);
+        assert!(!info_busy(i));
+        assert!(!info_dle(i));
+        // Also when the first value is one this client does not understand.
+        assert_eq!(info_s2c_sdu("proto=1;s2c_sdu=x;s2c_sdu=64"), None);
+        assert_eq!(
+            info_psms("proto=1;chan=0;psm=128;chan=1"),
+            Vec::<u16>::new()
+        );
     }
 
     #[test]

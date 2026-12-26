@@ -888,20 +888,18 @@ async fn bluetoothd_session(
     let Some(chars) = characteristics(dev).await? else {
         return Err("device does not provide the blessh service".into());
     };
-    let info = match (info, &chars.info) {
-        (Some(i), _) => Some(i),
-        (None, Some(c)) => match c.read().await {
-            Ok(v) => {
-                let v = String::from_utf8_lossy(&v).into_owned();
-                info!("server info: {}", printable(&v));
-                Some(v)
+    // An INFO that was read before the channels were tried says who held
+    // the GATT stream then, not now.
+    let mut stale = info.is_some();
+    let mut info = match info {
+        Some(i) => Some(i),
+        None => {
+            let read = read_info(&chars).await;
+            if let Some(i) = &read {
+                info!("server info: {}", printable(i));
             }
-            Err(e) => {
-                debug!("cannot read INFO: {e}");
-                None
-            }
-        },
-        (None, None) => None,
+            read
+        }
     };
     let channels = info.as_deref().unwrap_or_default();
     if !protocol::info_psms(channels).is_empty() && !args.gatt {
@@ -914,8 +912,26 @@ async fn bluetoothd_session(
             Opened::None { all_stalled } => no_gatt_stream(channels, all_stalled)?,
         }
         warn!("no L2CAP channel works; using the GATT stream");
+        stale = true;
+    }
+    if stale {
+        if let Some(i) = read_info(&chars).await {
+            debug!("server info before subscribing: {}", printable(&i));
+            info = Some(i);
+        }
     }
     gatt_session(&chars, info.as_deref(), args, name, addr).await
+}
+
+/// Reads INFO through bluetoothd.
+async fn read_info(chars: &Chars) -> Option<String> {
+    match chars.info.as_ref()?.read().await {
+        Ok(v) => Some(String::from_utf8_lossy(&v).into_owned()),
+        Err(e) => {
+            debug!("cannot read INFO: {e}");
+            None
+        }
+    }
 }
 
 /// Runs the session over the GATT stream (BleStream).
@@ -927,7 +943,8 @@ async fn gatt_session(
     addr: Address,
 ) -> Result<i32> {
     // Subscribing would make things worse for the client that holds the
-    // stream (see the server); leave without it.
+    // stream (see the server); leave without it. `info` is as fresh as
+    // this client can have it: read after the channels, if any were tried.
     if info.is_some_and(protocol::info_busy) {
         return Err("server is busy: another client holds the GATT stream".into());
     }
@@ -1035,7 +1052,7 @@ fn no_gatt_stream(info: &str, all_stalled: bool) -> Result<()> {
 /// Opens the first channel that passes the handshake, in the order that
 /// `info` and this machine's controller give (docs/protocol.md, "Choosing
 /// the channel"): each of the server's channels with the client's receive
-/// MTU, then each with a small one, or the small one first for a pair
+/// MTU, then each with a reduced one, or the reduced one first for a pair
 /// that is known to stall. An error if the server refuses the session.
 async fn open_channel(
     local: Address,
@@ -1047,7 +1064,7 @@ async fn open_channel(
 ) -> Result<Opened> {
     // The controller's answer matters only for a server that says so.
     let dle = match protocol::info_s2c_sdu(info) {
-        Some(small) if args.l2cap_mtu > small => data_length_extension(hci).await,
+        Some(reduced) if args.l2cap_mtu > reduced => data_length_extension(hci).await,
         _ => None,
     };
     let client = protocol::Client {

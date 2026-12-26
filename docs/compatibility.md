@@ -19,7 +19,8 @@ under this name; what came before is not counted.
   letters, digits and `_`; the prefixes `s2c_`, `c2s_`, `psm_` and `x_`
   keep their meaning, and no key starting with `x_` is ever defined.
   A key that is absent means its default, and so does a key with a value
-  the client does not understand.
+  the client does not understand. A server sends no key twice; of one
+  that occurs twice a client takes the first.
 * **L2CAP channels:** dynamic PSMs listed by INFO `psm` in the default
   order of the attempts, the first also in the PSM characteristic;
   security level low; the channel handshake (magic `BLSH`, version,
@@ -57,7 +58,9 @@ under this name; what came before is not counted.
 * **Characteristics** may be added; existing UUIDs and properties stay.
 * **Channel handshake:** options may be added (receivers ignore unknown
   types) and refusal reasons may change (clients show them, never parse
-  them). A new handshake version is negotiated: `chan` names the highest
+  them). A reply status may be added: a client that does not know it
+  takes the attempt for failed and makes its next one, and never takes
+  it for a refusal, which only status 1 is. A new handshake version is negotiated: `chan` names the highest
   version the server speaks, a client that speaks any version from 1 to
   that one sends the highest both speak, and a server keeps answering
   every version from 1 to its `chan`. Every version starts its hello and

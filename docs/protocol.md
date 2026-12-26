@@ -66,14 +66,17 @@ A client:
   order), run the handshake, and go on to the next attempt when one stalls
   or fails ([Channel handshake](#channel-handshake)). It MUST fall back to
   the GATT stream after the channels, unless INFO has `gatt=0`. A refusal
-  ends the whole connection attempt, the GATT stream included.
+  (status 1) ends the whole connection attempt, the GATT stream included;
+  a status the client does not know is a failed attempt, not a refusal.
 * SHOULD start with the attempt that INFO and its own controller point
   to, and SHOULD NOT carry over from an earlier link which attempt
   worked ([Choosing the channel](#choosing-the-channel)).
 * MUST tell the user when no transport is left, distinctly from a timeout
   ([Pairs without a common transport](#pairs-without-a-common-transport)).
 * MUST, on the GATT stream, follow the [client rules](#client-rules) and
-  not subscribe while INFO has `busy=1`.
+  not subscribe while INFO has `busy=1`. It SHOULD read INFO again right
+  before it subscribes when it read it before it tried the channels
+  ([Why a turned-away client must not subscribe](#why-a-turned-away-client-must-not-subscribe)).
 * MUST pass the SSH bytes unchanged and leave authentication to SSH; it
   SHOULD pin the server's host key per server name, since BLE names and
   addresses are not authenticated.
@@ -191,7 +194,7 @@ The keys:
 | `busy` | flag: `1` while another device holds the GATT stream. Concerns the GATT stream only | `0` |
 | `gatt` | flag: `0` when the server does not serve the GATT stream (a macOS server) | `1` |
 | `dle` | flag: `0` when the server's controller, the one that carries the link, is known to have no LE Data Length Extension | it has it, or the server cannot tell |
-| `s2c_sdu` | number N from 23 to 64: a client whose controller has no LE Data Length Extension should ask this server for SDUs of at most N bytes, because the server's Bluetooth stack is known to stall sending larger ones to such a client ([Choosing the channel](#choosing-the-channel)) | the server's stack does not stall this way, or the server does not say |
+| `s2c_sdu` | number N of 23 or more: a client whose controller has no LE Data Length Extension should ask this server for SDUs of at most N bytes, because the server's Bluetooth stack is known to stall sending larger ones to such a client ([Choosing the channel](#choosing-the-channel)) | the server's stack does not stall this way, or the server does not say |
 
 A server whose INFO would exceed 512 bytes leaves out keys that have a
 default, `x_` keys first. The value can be longer than one ATT PDU; the
@@ -210,11 +213,12 @@ without trusting its form:
   `=`, an empty pair (after a trailing `;`) and a pair whose key the
   client does not know, an upper-case or an empty one included, are
   ignored. Bytes that are no ASCII spoil only the pair they are in.
-* A server MUST NOT send a key twice; which of the two a client takes is
-  not defined.
+* A server MUST NOT send a key twice. Of a key that occurs twice
+  anyway, a client takes the first occurrence and ignores the others,
+  also when it does not understand the value of the first.
 * A key the client knows with a value it does not understand (of another
   kind, or outside the range the key has) is treated as absent: `dle=2`,
-  `busy=yes` and `s2c_sdu=200` mean what no `dle`, `busy` and `s2c_sdu`
+  `busy=yes` and `s2c_sdu=22` mean what no `dle`, `busy` and `s2c_sdu`
   mean.
 * An element of `psm` that is not a number from 1 to 65535 is skipped,
   together with its element of every `psm_` list. A `psm_` list with
@@ -229,6 +233,10 @@ Test vectors, the INFO of a Linux and of a macOS server:
 proto=1;name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0
 proto=1;name=my-mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0
 ```
+
+What a client makes of an INFO that is not well formed, a key that
+occurs twice included, is among the
+[test vectors for the choice](#test-vectors-for-the-choice).
 
 The PSM characteristic carries the first PSM for iOS and macOS clients,
 which look for Apple's `CBUUIDL2CAPPSMCharacteristicString`.
@@ -274,6 +282,10 @@ option = type:u8 len:u8 value
   Reasons are text for people, for example `busy (N sessions)` when the
   server's session limit is reached, or `session unavailable` when it
   cannot start the SSH server; clients show them and never parse them.
+  Version 1 defines no other status. A client that gets one takes the
+  attempt for failed, whatever else the reply has, and goes on to its
+  next attempt: a client older than the server cannot know what a newer
+  status means, so it MUST NOT read it as a refusal.
 - `options`: at most 1024 bytes. Defined: type 1, the reason (UTF-8),
   in replies. Receivers ignore types they do not know, so later versions
   can add options without breaking older peers.
@@ -281,16 +293,19 @@ option = type:u8 len:u8 value
   2048, about the size of an SSH key exchange init, the first large message
   of a session. The server sends its reply as soon as it has read the
   hello's header and options, then writes back every probe byte as it
-  arrives, in pieces of any size, before anything of the SSH session.
-  The client sends nothing after the probe until the whole echo has
-  arrived; then SSH starts.
+  arrives, before anything of the SSH session: it does not wait for the
+  whole probe, and the echo comes in pieces of any size, whatever
+  arrived at the server at a time. The client sends nothing after the
+  probe until the whole echo has arrived; then SSH starts.
 
 On an attempt whose SDUs are small in one direction (the client's receive
-MTU is small, or the `psm_mtu` of the channel is:
+MTU on it is at most 64 bytes, or the `psm_mtu` of the channel is:
 [Choosing the channel](#choosing-the-channel)), a probe of 2048 bytes
 takes seconds and, cut into small SDUs, shows no more than one of them
 does. The client MAY send a probe as long as that receive MTU instead,
-the smaller one if both are small; the clients in this repository do.
+the smaller one if both are at most 64 bytes; the clients in this
+repository do. A receive MTU above 64 bytes does not shorten the probe,
+also when it is the N of `s2c_sdu`.
 
 The client checks the reply and the echo. What ends an attempt, and what
 the client does then:
@@ -303,7 +318,7 @@ the client does then:
 | The reply does not start with `BLSH`, has version 0 or a higher version than the hello, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
 | The echo differs from the probe, or the channel closes before the echo is complete | closes the channel and makes its next attempt |
 | The reply has status 1 | shows the reason, or that none was given, and ends the whole connection attempt: no further attempt, on a channel or on the GATT stream. The server's limit applies to every transport |
-| The reply has another status than 0 and 1 | does not use the channel; whether it goes on or takes this for a refusal is not defined in version 1 |
+| The reply has another status than 0 and 1 | closes the channel and makes its next attempt: a status it does not know is a failed attempt, not a refusal |
 | No attempt is left | uses the GATT stream where the platform has one and INFO does not say `gatt=0`; otherwise there is [no transport](#pairs-without-a-common-transport) |
 
 The stall timeout runs from the moment the channel is open and starts
@@ -322,13 +337,21 @@ whose probe has not all arrived after 30 seconds. A channel counts
 against the session limit from its hello on, so while its probe is under
 way it does; before its hello it does not.
 
-The handshake shows that the channel carries data both ways with the
-sizes SSH uses before SSH starts; without it, a stalled channel looks like
-a hung login. Its cost is one round trip and the probe: about 0.1 to 0.3
-seconds on a typical link with a probe of 2048 bytes. In small SDUs the
-same probe takes 2 to 5 seconds, about what a stall costs, which is why
-such an attempt has the short probe; that one shows that SDUs of the
-small size pass both ways, and no more is asked of such a channel.
+The handshake shows that the channel carries data both ways before SSH
+starts; without it, a stalled channel looks like a hung login. The probe
+goes out in SDUs as large as the client's stack makes them, up to the
+server's receive MTU. The echo has no sizes of its own: the server
+writes back what arrives as it arrives, so the SDUs of the echo are
+about as large as the pieces in which the probe reached the server, and
+at most the client's receive MTU. The handshake therefore does not
+promise that the server can send SDUs as large as the client's receive
+MTU. It caught the stalls that were seen, in either direction: there the
+probe reached the server in large pieces or not at all. Its cost is one
+round trip and the probe: about 0.1 to 0.3 seconds on a typical link
+with a probe of 2048 bytes. In small SDUs the same probe takes 2 to 5
+seconds, about what a stall costs, which is why such an attempt has the
+short probe; that one shows that SDUs of the small size pass both ways,
+and nothing about larger ones in the direction that is not small.
 
 Test vectors (version 1, a 4-byte probe `abcd`; real clients send 2048
 bytes):
@@ -361,25 +384,26 @@ attempt that fits.
 A receive MTU is **small** when it is at most 64 bytes.
 
 An attempt is one channel of the server and, for a client that can choose
-it, the client's receive MTU: its usual one, or its small one. The small
-one is N bytes when INFO has `s2c_sdu=N` and 64 bytes otherwise; a client
-whose usual receive MTU is not above that has the usual one only. The
-attempts and their default order are: every channel in the order of `psm`
-with the usual receive MTU, then, for a client that can choose, every
-channel again with the small receive MTU.
+it, the client's receive MTU: its usual one, or its reduced one. The
+reduced one is N bytes when INFO has `s2c_sdu=N` and 64 bytes otherwise;
+N can be any number of 23 or more, small or not. A client whose usual
+receive MTU is not above that has the usual one only: it asks for the
+smaller of the two. The attempts and their default order are: every
+channel in the order of `psm` with the usual receive MTU, then, for a
+client that can choose, every channel again with the reduced receive MTU.
 
 Before its first attempt a client decides two things, each on its own:
 
 * **Its receive MTU**, by whether the server's sending would stall. When
   INFO has `s2c_sdu`, the client knows that its own controller, the one
   that carries the link, has no LE Data Length Extension, and it can
-  choose its receive MTU, it SHOULD start with its small receive MTU.
+  choose its receive MTU, it SHOULD start with its reduced receive MTU.
   Otherwise it starts with the usual one.
 * **The channel**, by whether its own sending would stall. When the
   client's stack is one for which a server would send `s2c_sdu`, and INFO
   has `dle=0` and a `psm_mtu` with a small receive MTU in it, it SHOULD
-  start with the first channel whose `psm_mtu` is small. Otherwise it
-  starts with the first channel.
+  start with the first channel whose `psm_mtu` is small, that is at most
+  64 bytes. Otherwise it starts with the first channel.
 
 The attempt with that channel and that receive MTU goes first; the others
 follow in the default order. A client that cannot tell whether its
@@ -397,15 +421,15 @@ The later attempts make up for a hint that leads into a stall, and for
 nothing else. A hint that wrongly leads to small SDUs gives a session
 that works and is many times slower with bulk data, with nothing to show
 it. So a server MUST NOT send a hint it does not know to be true, and a
-client that starts with its small receive MTU, or with another channel
+client that starts with its reduced receive MTU, or with another channel
 than the first, because of a hint SHOULD say so to the user or in its
 log.
 
 A client SHOULD NOT remember from one link to the next which attempt
 worked. A remembered attempt keeps being right after the reason for it
 is gone (one stalled handshake, another adapter, another machine at the
-same address), and a small receive MTU that is not needed is slow in the
-way just described. Within one link none of this can happen, and a
+same address), and a reduced receive MTU that is not needed is slow in
+the way just described. Within one link none of this can happen, and a
 client MAY start there with the attempt that worked.
 
 A server:
@@ -468,15 +492,23 @@ choose.
 | `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | B | `129/64 128/1024 129/1024 128/64` |
 | `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | N | `128/64 128/1024 129/1024 129/64` |
 | `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=0;s2c_sdu=64` | S | `129 128` |
+| `proto=1;name=a;psm=192;chan=1;s2c_sdu=200` | N | `192/200 192/1024` |
+| `proto=1;name=a;psm=192;chan=1;s2c_sdu=200` | E U | `192/1024 192/200` |
+| `proto=1;name=a;psm=192;chan=1;s2c_sdu=2048` | N | `192/1024` |
 | `proto=1;name=a;psm=192;chan=1;s2c_sdu=small` | N | `192/1024 192/64` |
-| `proto=1;name=a;psm=192;chan=1;s2c_sdu=200` | N | `192/1024 192/64` |
+| `proto=1;name=a;psm=192;chan=1;s2c_sdu=22` | N | `192/1024 192/64` |
 | `proto=1;name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=2` | S | `128 129` |
 | `proto=1;name=a;psm=128,129;chan=2` | P | `128 129` |
 | `proto=1;name=a;psm=128,129;chan=0` | P | none |
 | `proto=1;name=a;psm=128,129` | P | none |
+| `proto=1;name=a;psm=128;chan=1;psm=129` | P | `128` |
 | `proto=1;name=a;psm=128,129,130,131,132;chan=1` | P | `128 129 130 131` |
 
-The last line is a client that uses the first four channels.
+An N above 64 is the client's reduced receive MTU like any other, and
+its attempts have the probe of 2048 bytes; an N that is not below the
+client's usual receive MTU leaves it the usual one only; an N below 23 is
+no value, and neither is `small`. Of the two `psm` the first counts. The
+last line is a client that uses the first four channels.
 
 Platform notes. What was seen to stall is one combination: a sender on
 Apple's CoreBluetooth and a receiver on Linux whose controller has
@@ -618,10 +650,12 @@ subscribed device disconnects (5.82 to at least 5.87), and before 5.69 all
 devices share one write socket, so a second subscriber can end the first
 client's session. Clients that subscribe anyway get CLOSE 1, with that
 risk, and the server drops their connection if the link carries no
-channel. `busy` is what held at the read: a client that read INFO a
-while ago, before it went through the channels for example, acts on an
-old value. The L2CAP channel has none of this: every channel is its own
-socket.
+channel. `busy` is what held at the read, so a client SHOULD read INFO
+again right before it subscribes when its last read is not fresh: when
+it read INFO before it tried the channels, which can take many seconds.
+It stays away while that read says `busy=1`. A client that cannot read
+INFO again acts on the value it has. The L2CAP channel has none of this:
+every channel is its own socket.
 
 ### Flow control
 

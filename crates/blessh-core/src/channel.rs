@@ -33,6 +33,8 @@ pub const HEADER_LEN: usize = 10;
 pub const ACCEPTED: u8 = 0;
 /// Reply status: the server refuses the session; the reason option says why.
 pub const REFUSED: u8 = 1;
+// Any other status is one of a later revision. A client cannot know what
+// it means, so it is no refusal: the attempt failed, the next one follows.
 
 /// Option in a reply: UTF-8 text saying why the session is refused.
 pub const OPT_REASON: u8 = 1;
@@ -431,6 +433,25 @@ mod tests {
         });
         let ok = client(&mut c, 4, Duration::from_secs(3), LONG).await;
         assert_eq!(ok.unwrap().version, 1);
+    }
+
+    /// A status this version does not define fails the attempt and is no
+    /// refusal, with or without a reason option.
+    #[tokio::test]
+    async fn an_unknown_status_is_a_failed_attempt_not_a_refusal() {
+        for status in [2u8, 0x80, 0xff] {
+            let (mut c, mut s) = tokio::io::duplex(4096);
+            tokio::spawn(async move {
+                let _ = read_hello(&mut s).await.unwrap();
+                let opts = encode_options(&vec![(OPT_REASON, b"later".to_vec())]);
+                s.write_all(&header(1, status, 0, &opts)).await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            match client(&mut c, 4, Duration::from_secs(3), LONG).await {
+                Err(ClientError::Protocol(e)) => assert!(e.contains("status"), "{e}"),
+                other => panic!("status {status}: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
