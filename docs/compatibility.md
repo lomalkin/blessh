@@ -15,7 +15,9 @@ under this name; what came before is not counted.
   response), TX `…03` (notify), PSM `abdd3056-…` (read). No
   characteristic starts requiring pairing or encryption.
 * **INFO:** `key=value` pairs separated by `;`; `proto=1` and `name` are
-  always present; clients ignore unknown keys.
+  always present; clients ignore unknown keys. Keys are lower-case
+  letters, digits and `_`; the prefixes `s2c_` and `c2s_` name a
+  direction.
 * **L2CAP channels:** dynamic PSMs listed by INFO `psm` in the order to
   try them, the first also in the PSM characteristic; security level low;
   the channel handshake of INFO `chan` (magic `BLSH`, version, status,
@@ -38,8 +40,8 @@ under this name; what came before is not counted.
 ## How the protocol grows
 
 * **INFO keys** may be added; `proto` and `name` stay. `mtu`, `busy`,
-  `psm`, `chan` and `gatt` have been there since 0.2.0. `sdu`, `dle` and
-  `small` came after 0.3.5: hints for the first attempt, which a client
+  `psm`, `chan` and `gatt` have been there since 0.2.0. `s2c_sdu`, `dle` and
+  `smallpsm` came after 0.3.5: hints for the first attempt, which a client
   that does not know them does without at the price of a slower start.
 * **Channels** may be added to the `psm` list or reordered; clients try
   them in order and must accept any number.

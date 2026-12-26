@@ -41,8 +41,8 @@ A server:
   clients without L2CAP (web, Windows, Android before 10) have nothing
   else.
 * SHOULD say in INFO what a client needs to choose a channel that does
-  not stall: `sdu=small` when its Bluetooth stack needs it, `dle=0` when
-  its controller has no LE Data Length Extension, and `small` when it
+  not stall: `s2c_sdu=small` when its Bluetooth stack needs it, `dle=0` when
+  its controller has no LE Data Length Extension, and `smallpsm` when it
   offers a channel with a small receive MTU
   ([Choosing the channel](#choosing-the-channel)).
 * MUST carry one SSH session per channel, as plain bytes to an SSH server
@@ -125,7 +125,10 @@ host name and replaces other characters with hyphens.
 
 No characteristic requires encryption or pairing.
 
-INFO keys; clients ignore unknown keys:
+INFO keys; clients ignore unknown keys. A key is made of lower-case
+letters, digits and `_`. A key about data in one direction starts with
+`s2c_` (from the server to the client) or `c2s_` (from the client to the
+server):
 
 | Key | Value |
 |---|---|
@@ -136,9 +139,9 @@ INFO keys; clients ignore unknown keys:
 | `chan` | version of the channel handshake the server speaks (`1`); present with `psm`. Clients that do not know the version use the GATT stream |
 | `busy` | `1` while another device holds the GATT stream; absent otherwise. Concerns the GATT stream only |
 | `gatt` | `0` when the server does not serve the GATT stream (a macOS server); absent otherwise |
-| `sdu` | `small` when the server's Bluetooth stack stalls sending large SDUs to a peer whose controller has no LE Data Length Extension; absent otherwise ([Choosing the channel](#choosing-the-channel)) |
+| `s2c_sdu` | `small` when the server's Bluetooth stack stalls sending large SDUs to a peer whose controller has no LE Data Length Extension; absent otherwise ([Choosing the channel](#choosing-the-channel)) |
 | `dle` | `0` when the server's controller has no LE Data Length Extension; absent when it has it or the server cannot tell |
-| `small` | decimal PSM of the channel whose receive MTU is small, one of those in `psm`; absent when the server offers no such channel |
+| `smallpsm` | decimal PSM of the channel whose receive MTU is small, one of those in `psm`; absent when the server offers no such channel |
 
 The value can be longer than one ATT PDU; the server serves long reads
 (Read Blob) from the requested offset.
@@ -153,7 +156,7 @@ dynamic PSMs (0x80 to 0xFF, assigned at start-up) and security level low:
 the client connects without pairing or encryption. A Linux server offers
 two channels that differ only in the server's receive MTU: 1024 bytes,
 then 64 bytes (`--l2cap-mtu`, `--l2cap-small-mtu`), and names the second
-in INFO `small`. It exists for senders that stall on large SDUs
+in INFO `smallpsm`. It exists for senders that stall on large SDUs
 ([Choosing the channel](#choosing-the-channel)); it is slow, so a client
 uses it first only when that section says so, and otherwise when the
 first one fails the handshake. A macOS server cannot choose its MTU and
@@ -233,13 +236,13 @@ every channel again with the small receive MTU.
 
 Before its first attempt a client moves one attempt to the front:
 
-* **The server's sending would stall.** INFO has `sdu=small`, the client
+* **The server's sending would stall.** INFO has `s2c_sdu=small`, the client
   knows that its own controller has no LE Data Length Extension, and it
   can choose its receive MTU: it SHOULD start with the small receive MTU
   on the first channel.
 * **The client's sending would stall.** The client's own stack is one for
-  which a server would say `sdu=small`, and INFO has `dle=0` and `small`:
-  it SHOULD start with the channel named by `small`.
+  which a server would say `s2c_sdu=small`, and INFO has `dle=0` and `smallpsm`:
+  it SHOULD start with the channel named by `smallpsm`.
 
 Everything else stays in the default order behind that attempt, so a
 server that says nothing, a client that cannot ask its controller, and a
@@ -255,10 +258,10 @@ data many times slower without any sign of it.
 
 A server:
 
-* SHOULD send `sdu=small` when its stack is known to stall this way.
+* SHOULD send `s2c_sdu=small` when its stack is known to stall this way.
 * SHOULD send `dle=0` when it knows that its controller has no LE Data
   Length Extension, and MUST NOT send it otherwise.
-* SHOULD send `small` when it offers a channel with a receive MTU of 64
+* SHOULD send `smallpsm` when it offers a channel with a receive MTU of 64
   bytes or less.
 
 Platform notes. The one stack known to stall is Apple's CoreBluetooth:
@@ -266,8 +269,8 @@ as a server and as a client, towards a controller with 27-byte LE
 packets, the first large SDU never arrives, also with the stall timeout
 raised to 30 seconds; with SDUs of 64 bytes the session works, and bulk
 data in that direction is slow (0.4 to 1 KB/s). A macOS server therefore
-sends `sdu=small`, and a macOS client starts with the `small` channel of
-a server that says `dle=0`. Linux stacks were not seen to stall as
+sends `s2c_sdu=small`, and a macOS client starts with the `smallpsm` channel
+of a server that says `dle=0`. Linux stacks were not seen to stall as
 senders; the Android client passed the handshake and its sessions on the
 first channel of such servers. A Linux program without privileges cannot
 read the LE features of its controller; it reads the supported commands
