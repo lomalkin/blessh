@@ -32,13 +32,14 @@ extended") may differ from this list towards a peer that has given it.
   INFO `chan` names every version the server speaks.
 * **GATT stream (BleStream v1):** header (type u8, sequence u16 LE), the
   four frame types and their payloads, sequence numbering of every frame,
-  reorder window of 64, frame size min(ATT_MTU − 3, 500), one frame per
-  ATT PDU with either write type on RX, the HELLO handshake (either side
-  first, nothing before the peer's HELLO except HELLO or CLOSE with
-  sequence 0), credit flow control, CLOSE reasons 0 to 4, `busy=1` in
-  INFO while another device holds the stream. INFO `gatt` names every
-  version the server speaks, version 1 when absent; `gatt=0` means no
-  stream. The test vectors in protocol.md stay valid and are checked by the Rust tests and by
+  frames up to 64 early held where memory allows, frame size min(ATT_MTU −
+  3, 500), one frame per ATT PDU with either write type on RX, the HELLO
+  handshake (the client does not wait for the server's HELLO; nothing
+  before the peer's HELLO except HELLO or CLOSE with sequence 0), credit
+  flow control, CLOSE reasons 0 to 4, `busy=1` in INFO while another device
+  holds the stream. INFO `gatt` names every version the server speaks,
+  version 1 when absent; `gatt=0` means no stream. The test vectors in
+  protocol.md stay valid and are checked by the Rust tests and by
   `BleStreamLinkTest` in the Android client.
 * **What every version has in common** and the **mandatory versions**, today
   version 1 of either transport: "Versions" in protocol.md. As long as a
@@ -59,9 +60,12 @@ them, so a server that wants to keep those clients does not rely on them:
   and of a key that occurs twice the first counts. A server therefore gives
   a known key no value that an older client would misread.
 * The status of a reply is read by its range. Released clients before
-  0.4.0 differ in what they make of a status other than 0 and 1: some go on
-  to their next attempt, some take it for a refusal. No released server
-  sends one.
+  0.4.0 differ in what they make of a status other than 0 and 1: on Linux
+  and macOS they go on to their next attempt, on Android they take it for a
+  refusal and show the reason. Servers before 0.4.0 send none.
+* At its session limit a server sends status 128, where it sent 1. An older
+  client on Linux or macOS then tries the other channels, and the GATT stream
+  if there is one, before it gives up.
 * A client gets to at least the first four channels of `psm`. Before 0.4.0
   clients tried a list of any length; no released server lists more than
   two.
@@ -73,8 +77,9 @@ them, so a server that wants to keep those clients does not rely on them:
   is one; any `gatt` but `0` they take for version 1. So the first server
   that speaks a second version of the channel loses them on L2CAP.
 
-Before 0.4.0 servers also sent `proto=1`. No released client reads it, and
-servers from 0.4.0 on do not send it.
+One promise is withdrawn: `proto=1`, which every INFO had and which was to
+stay, is no longer sent by servers from 0.4.0 on. No released client reads
+it; a client written by others that insists on it has to stop doing so.
 
 ## How the protocol grows
 
@@ -100,7 +105,8 @@ extended". In detail:
 * **The receive MTUs** a client asks for are the client's own and may
   change, as long as one of at most 64 bytes stays among them; so may the
   receive MTUs of a server's channels.
-* **Characteristics** may be added; existing UUIDs and properties stay.
+* **Characteristics** may be added, after the existing ones, whose handles
+  clients may remember; existing UUIDs and properties stay.
 * **Channel handshake:** options may be added (receivers ignore unknown
   types) and refusal reasons may change (clients show them, never parse
   them). Reply statuses may be added within the ranges of
@@ -111,17 +117,10 @@ extended". In detail:
   the versions it speaks, the client takes the highest it speaks too, and
   the server answers in that one. A version stops being mandatory only
   after a later one was mandatory beside it for at least one release, whose
-  notes announced it ("Versions" in protocol.md).
-* **Flags of the channel's hello** say what the client understands. None is
-  defined; a bit that gets a meaning is not used again for something else,
-  and when they run out an option of the hello continues them.
-* **Reserved** values (flag bits, free statuses and option types) are not
-  used by anyone until protocol.md describes them.
+  notes announced it, or at once when it is unsafe to speak ("Versions" in
+  protocol.md).
 * **HELLO flags** and **trailing bytes** of the GATT stream: both sides
-  send 0 and ignore what they do not know. A flag has the same sense as in
-  the channel's hello, in either direction: a side uses what needs consent
-  only when the other's HELLO has the flag. The bits are numbered apart from
-  those of the channel's hello, and none is defined.
+  send 0 and ignore what they do not know.
 * **New CLOSE reasons** may be added; receivers accept unknown reasons.
 * **Not extensible without consent or a new version:** new GATT frame types
   (v1 receivers reject them) and, on a channel, what follows the header and
@@ -134,7 +133,8 @@ preamble, daemon options, unit names, log format, window sizes, MTUs,
 timeouts, the session limit. The numbers that protocol.md gives a meaning
 between the two sides are part of it: 23 and 64 bytes for a receive MTU,
 the first four channels, the largest options and probe, the 10 and 30
-seconds a server gives a handshake, the 3 seconds within which a client
-expects its reply, and the 30 and 120 seconds after which a link without a
-channel or without a session may be disconnected; a server may be more
-patient with a link, not less.
+seconds a server gives the handshake of a channel, the 3 seconds within which
+a client expects its reply, the 2 seconds a server leaves the close to the
+client, and the 30 seconds after which a link without a channel may be
+disconnected; a server that is not short of links may be more patient, not
+less.

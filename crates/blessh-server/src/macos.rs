@@ -28,7 +28,7 @@ use blessh_core::{
 use clap::Parser;
 use log::{error, info, warn};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::TcpStream,
     sync::{mpsc, oneshot, watch},
 };
@@ -305,7 +305,6 @@ async fn run_session(
             hello.version
         );
         let _ = channel::refuse_version(&mut stream, &hello).await;
-        let _ = stream.shutdown().await;
         return;
     }
     if count.fetch_add(1, Ordering::SeqCst) >= args.max_sessions {
@@ -314,14 +313,8 @@ async fn run_session(
             "{central}: session {id}: refused, {} sessions in progress",
             args.max_sessions
         );
-        let _ = channel::refuse(
-            &mut stream,
-            &hello,
-            channel::REFUSED,
-            &format!("busy ({} sessions)", args.max_sessions),
-        )
-        .await;
-        let _ = stream.shutdown().await;
+        let reason = format!("busy ({} sessions)", args.max_sessions);
+        let _ = channel::refuse(&mut stream, &hello, channel::BUSY, &reason).await;
         return;
     }
     let (local, _child) = match local_end(&args, &format!("{central}: session {id}")).await {
@@ -336,9 +329,8 @@ async fn run_session(
                 "{central}: session {id}: cannot reach sshd on 127.0.0.1 port {}: {e}",
                 args.sshd_port
             );
-            let _ = channel::refuse(&mut stream, &hello, channel::REFUSED, reason).await;
-            let _ = stream.shutdown().await;
             count.fetch_sub(1, Ordering::SeqCst);
+            let _ = channel::refuse(&mut stream, &hello, channel::REFUSED, reason).await;
             return;
         }
     };
@@ -352,7 +344,7 @@ async fn run_session(
     let stopping = async {
         let _ = shutdown.wait_for(|s| *s).await;
     };
-    let result = relay::run(stream, local, corebluetooth::is_link_end, stopping).await;
+    let result = relay::serve(stream, local, corebluetooth::is_link_end, stopping).await;
     let (end, from_client, to_client) = match &result {
         Ok(o) => (
             match &o.end {

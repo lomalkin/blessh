@@ -161,7 +161,7 @@ fn connected_server(central: &Central, target: Option<&str>) -> Option<(Found, S
         match read_info(central, &f) {
             Ok(info)
                 if by_id
-                    || protocol::info_value(&info, "name")
+                    || protocol::info_name(&info)
                         .is_some_and(|n| target.is_some_and(|t| name::same(n, t))) =>
             {
                 return Some((f, info));
@@ -192,7 +192,7 @@ fn known_server(
     }
     let found = central.known(&id)?;
     match read_info(central, &found) {
-        Ok(info) if protocol::info_value(&info, "name").is_some_and(|n| name::same(n, t)) => {
+        Ok(info) if protocol::info_name(&info).is_some_and(|n| name::same(n, t)) => {
             log::debug!("{t}: connected to the known device {id}");
             Some((found, info))
         }
@@ -270,15 +270,14 @@ fn open(
         },
     };
     if let (Some(id), Some(t)) = (&device, &target) {
-        let n = protocol::info_value(&info, "name").unwrap_or_default();
-        if !name::same(n, t) {
+        if let Some(n) = protocol::info_name(&info).filter(|n| !name::same(n, t)) {
             central.disconnect(&found.peripheral);
             return Err(io::Error::other(format!(
                 "{id} is now the server {n:?}, not {t:?}"
             )));
         }
     }
-    if let Some(n) = protocol::info_value(&info, "name") {
+    if let Some(n) = protocol::info_name(&info) {
         crate::cache::put_device(n, &found.id);
     }
     info!("server info: {}", printable(&info));

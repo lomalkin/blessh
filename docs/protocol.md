@@ -44,13 +44,11 @@ A server:
   every channel stalls ([Pairs without a common
   transport](#pairs-without-a-common-transport)).
 * SHOULD say in INFO what a client needs to choose a channel that does
-  not stall: `s2c_sdu` when its Bluetooth stack is known to need it,
-  `dle=0` when its controller is known to have no LE Data Length
-  Extension, and the receive MTU of its channels in `psm_mtu`; it MUST NOT
-  send the first two otherwise
+  not stall, and only what it knows to be true
   ([Choosing the channel](#choosing-the-channel)).
 * MUST carry one SSH session per channel, as plain bytes to an SSH server
-  that uses the host's SSH configuration and host keys, and MUST end that
+  that uses the host's SSH configuration and host keys (on a system that
+  has none, a host key that stays the same), and MUST end that
   session when the channel or the link goes away
   ([Lifetime](#lifetime)).
 * MUST answer a channel whose hello it has read, header and options, and
@@ -60,6 +58,9 @@ A server:
 * MUST speak, of every transport it offers, the versions that are
   mandatory, and answer a client in the version the client chose
   ([Versions](#versions)).
+* MUST remove or escape control characters and invalid UTF-8 in what a
+  client sent, the message of a CLOSE above all, before it logs or shows
+  it: the client is not authenticated.
 * MUST NOT use what a client has to understand first towards a client that
   did not say that it does ([How the protocol is
   extended](#how-the-protocol-is-extended)).
@@ -71,32 +72,23 @@ A client:
   say, ignore INFO keys it does not know and take a value it does not
   understand for an absent key ([Reading INFO](#reading-info)).
 * MUST speak, of every transport it uses, the versions that are mandatory;
-  use a transport only in a version that INFO names, the highest it speaks
-  itself; and tell its user when there is none, and which side is the
-  older one ([Versions](#versions)).
-* MUST use the L2CAP channels when the server lists them, `chan` names a
-  version that the client speaks and the platform has L2CAP: make its attempts in the order of
-  [Choosing the channel](#choosing-the-channel) (by default the listed
-  order), run the handshake, and go on to the next attempt when one stalls
-  or fails ([Channel handshake](#channel-handshake)). If none of them
-  works it MUST have tried at least the first four channels. It MUST fall
-  back to the GATT stream after the channels, unless INFO has `gatt=0` or
-  names no version of the stream that the client speaks; in these two cases
-  it MUST NOT try the stream.
+  use a transport only in a version that INFO names, the highest that both
+  sides speak; and tell its user when there is none and, where the versions
+  show it, which side is the older one ([Versions](#versions)).
+* MUST use the L2CAP channels when the platform has L2CAP and there is a
+  version for them: make its attempts in the order of
+  [Choosing the channel](#choosing-the-channel), run the handshake, and go
+  on, to the next attempt or to the GATT stream, as the table of events in
+  [Channel handshake](#channel-handshake) says.
 * MUST act on the range a reply's status is in, whether it knows the
-  status or not ([Channel handshake](#channel-handshake)): a refusal (1 to 63)
-  and "not now" (128 to 191) end the whole connection attempt, the GATT
-  stream included; any other status but 0 is a failed attempt, after
-  which the next one follows.
+  status or not ([Channel handshake](#channel-handshake)).
 * SHOULD start with the attempt that INFO and its own controller point
   to, and SHOULD NOT carry over from an earlier link which attempt
   worked ([Choosing the channel](#choosing-the-channel)).
 * MUST tell the user when no transport is left, distinctly from a timeout
   ([Pairs without a common transport](#pairs-without-a-common-transport)).
 * MUST, on the GATT stream, follow the [client rules](#client-rules) and
-  not subscribe while INFO has `busy=1`. It SHOULD read INFO again right
-  before it subscribes when it read it before it tried the channels
-  ([Why a turned-away client must not subscribe](#why-a-turned-away-client-must-not-subscribe)).
+  not subscribe while INFO has `busy=1` ([Session](#session), step 1).
 * MUST pass the SSH bytes unchanged and leave authentication to SSH; it
   SHOULD pin the server's host key, under what its user asked for
   ([Discovery](#discovery)), since BLE names and addresses are not
@@ -105,13 +97,22 @@ A client:
   MUST NOT act on their text. They come from a device that is not
   authenticated, as names do: before it shows them, a client MUST remove
   or escape control characters and invalid UTF-8, SHOULD do the same with
-  characters that change the direction of text, and MAY shorten them.
+  characters that change the direction of text, and MAY shorten them. It
+  shows them as the words of the server ("the server refused the session:
+  …"), so that they cannot pass for its own messages or for a prompt.
 * SHOULD put a time limit on every step that waits for the server:
-  connecting the link and a channel, reading INFO, the handshakes.
+  connecting the link and a channel, reading INFO, the handshakes. A
+  channel that opens after the client gave it up is closed without a hello.
 
 Both sides MUST ignore unknown flags, options, keys and trailing bytes
 where this document says so; that is how the protocol grows
 ([How the protocol is extended](#how-the-protocol-is-extended)).
+
+A server offers the login of its SSH server to everyone in radio range,
+whatever a firewall allows, and SSH's defences by source address do not see
+who it is ([SECURITY.md](SECURITY.md)). The link is neither encrypted nor
+authenticated: what protects a session is SSH and the host key the client
+knows.
 
 Checking an implementation: the test vectors below, for
 [INFO](#reading-info), the [handshake](#channel-handshake), the
@@ -139,14 +140,16 @@ hello: what an earlier session said does not count.
 
 The hello of the channel handshake has eight flag bits, and so has the
 HELLO of the GATT stream; the two are numbered apart. None is defined: all
-of them are reserved. Senders set them to 0, receivers ignore them. A bit
-that gets a meaning keeps it for good. When the bits of the channel's
-hello run out, an option of the hello continues them.
+of them are reserved. Senders set them to 0, receivers ignore them. When
+the bits of the channel's hello run out, an option of the hello continues
+them.
 
 **Reserved**, here and below, means: not to be used until this
 specification describes it. That goes for every flag bit, every free
-status of a reply, every free type of an option and every free version
-number.
+version, status of a reply, type of an option, reason of a CLOSE and type of
+a frame, and for every INFO key that is not described here and does not
+start with `x_`. What has had a meaning never gets another one, also when
+nothing uses it any more.
 
 ### Versions
 
@@ -168,9 +171,17 @@ The client chooses, before it opens anything:
    stream after them or instead of them if there is a version for that.
 3. If no transport is left and a version is the reason, it MUST say so
    without trying a channel or the stream, with the versions of both sides.
-   When the highest version of the server is below the lowest of the
-   client, the server is the one to update; when the lowest version of the
-   server is above the highest of the client, the client is.
+   For a transport whose highest version on the server is below the lowest
+   of the client, the server is the side to update; when the lowest version
+   of the server is above the highest of the client, the client is. When
+   neither holds, or two transports point to different sides, the client
+   calls no side the older one.
+
+When one transport is used and the other was left out because of its
+version, the client does not say that the server lacks it: when the first
+one fails, it says that there is no version in common for the other. A
+client whose handshake fails in the chosen version does not try a lower one
+by itself.
 
 The client says the version in its first message, the hello of a channel or
 the HELLO of the stream, and the server answers in that version, never in
@@ -181,9 +192,9 @@ does not speak the version of a HELLO with CLOSE reason 2; either SHOULD
 name the versions it speaks in its text for people. The user's next try
 reads INFO again and finds the right one.
 
-For two sides to always have a version in common, some are mandatory. Who
-offers or uses a transport MUST speak its mandatory versions, and MAY speak
-others:
+As long as a version is mandatory, two sides that have its transport in
+common have a version in common. Who offers or uses a transport MUST speak
+its mandatory versions, and MAY speak others:
 
 | Transport | Versions described here | Mandatory |
 |---|---|---|
@@ -192,28 +203,38 @@ others:
 
 A version leaves the last column only by a change of this document, and
 only after a later one has been mandatory beside it in at least one
-release, whose notes announced it. So neighbours always understand each
-other, and a version that turned out to be harmful can still go.
+release of blessh, whose notes announced it: so implementations of
+neighbouring releases understand each other. The one exception is a version
+that is unsafe to speak. It leaves the table and the implementations at
+once, by a change of this document that the notes of the release name, and
+an implementation MAY stop speaking it before that. Its older peers get the
+message of step 3.
 
 What all versions have in common, since the choice rests on it:
 
-* the service UUID, the INFO characteristic, the form of INFO and the
-  meaning of `name`, `psm`, `chan` and `gatt`;
+* the service UUID, the characteristics INFO, RX and TX with their
+  properties, the form of INFO and the meaning of `name`, `psm`, `chan` and
+  `gatt`;
 * on a channel, the ten bytes of the hello and of the reply up to and
-  including `options_len`, the form of the options, and the meaning of the
-  flags, the statuses and the types of the options;
-* on the GATT stream, the header of a frame, `"BLTM"` and the version at the
-  start of the HELLO's payload, and the CLOSE frame.
+  including `options_len`, the form of the options and their limit of 1024
+  bytes, and the meaning of the flags, the statuses and the types of the
+  options;
+* on the GATT stream, the subscription to TX, one frame per write or
+  notification, the header of a frame and its number 0 for the first,
+  `"BLTM"`, the version and the flags at the start of the HELLO's payload,
+  and the CLOSE frame.
 
-Everything else may differ from version to version. A change to one of
-these takes another service UUID, and with it another protocol, whose
-servers the clients of this one do not see.
+Everything else may differ from version to version. A channel that only a
+later version could use, or that needs other security, is announced by a key
+of its own, not in `psm`. A change to what all versions have in common takes
+another service UUID, and with it another protocol, whose servers the
+clients of this one do not see.
 
 INFO is not authenticated: a device can name fewer versions than the
 server speaks and so make a client use an older one. This gives nothing
-away, as SSH protects the session in every version; a version for which
-that did not hold would have to leave the implementations, not only the
-table.
+away, as SSH protects the session in every version. A version for which that
+did not hold would be unsafe to speak. For the same reason the message that
+a side should be updated is what the server says about itself, no more.
 
 Test vectors. The client has the versions given for each transport, `-`
 for a transport that its platform lacks. The result is the transports in
@@ -234,6 +255,7 @@ the order of use, each with its version, or the message:
 | `name=a;psm=128;chan=2;gatt=2` | 1 | 1 | update the client |
 | `name=a;psm=128;chan=1;gatt=0` | 2,3 | 1 | update the server |
 | `name=a;psm=128;chan=1,4;gatt=0` | 2,3 | 1 | no version in common |
+| `name=a;psm=128;chan=1;gatt=2` | 2 | 1 | no version in common |
 | `name=a;gatt=2` | - | 1 | update the client |
 | `name=a` | 1 | 1 | GATT 1 |
 | `name=a;gatt=0` | 1 | 1 | no transport |
@@ -261,16 +283,20 @@ its name or with the beginning of it only (a shortened local name), or the
 client's system can show it under another one; a client MAY then connect
 to servers that advertise the service and take the name from INFO, as the
 Linux client does. Names are not unique: of two servers with one name a
-client takes the first it finds, and the address tells them apart.
+client takes the first it finds, and the address tells two honest servers
+apart.
 
 A client looks the host key up, and pins it, under what its user asked
 for: the name the user gave or picked, or the address or identifier when
-the server was chosen by that. It MUST NOT take the name in INFO for this
-instead: a device could then advertise one name, give another in INFO, and
-pass for a server that is merely new. A client MAY refuse a server whose
-INFO names another than the one asked for. So a device that advertises a
-server's name can keep clients from that server; it cannot pass for it,
-since the host key differs.
+the server was chosen by that. A name is taken in one form, in lower case
+and without a trailing dot, since names that differ in these are the same
+name. The client MUST NOT take the name in INFO instead: a device could then
+advertise one name, give another in INFO, and pass for a server that is
+merely new. A client MAY refuse a server whose INFO names another than the
+one asked for. So a device that advertises a server's name can keep clients
+from that server, but it cannot pass for it towards a client that knows the
+server's key. At the first contact only the user can tell, by the
+fingerprint.
 
 A server SHOULD leave the LE General and Limited Discoverable flags out
 of its advertisement (the Flags field then holds only "BR/EDR not
@@ -291,8 +317,14 @@ A server's name follows host name rules (RFC 1123 labels): ASCII letters,
 digits and hyphens, parts separated by dots, no part empty or starting or
 ending with a hyphen, at most 29 bytes (what fits the scan response of a
 legacy advertisement). Names are
-compared without regard to ASCII case, and a trailing dot is ignored. A
-server that derives its name from the host's takes the first part of the
+compared without regard to ASCII case, and a trailing dot is ignored.
+
+A client takes an advertised name, or a `name` in INFO, that breaks these
+rules for no name: it does not match it, store it or pass it on, and shows
+it, if at all, escaped as it does reasons. Such a server can still be chosen
+by address. A missing name is no reason to refuse a server.
+
+A server that derives its name from the host's takes the first part of the
 host name and replaces other characters with hyphens.
 
 ## GATT service
@@ -362,21 +394,26 @@ The keys:
 
 A server whose INFO would exceed 512 bytes leaves out `x_` keys first, then
 `s2c_sdu`, `dle`, `psm_mtu` and `mtu`, without which a client is only
-slower. It never leaves out `psm`, `chan`, a `gatt` other than `1`, or `busy=1`: absent,
-they would say something else. The value can be longer than one ATT PDU; the
-server serves long reads (Read Blob) from the requested offset.
+slower. It never leaves out `psm`, `chan`, a `gatt` other than `1`, or
+`busy=1`: absent, they would say something else. The description of a later
+key says where in this order it stands. A client MAY ignore what goes
+beyond 512 bytes.
 
-Servers before 0.4.0 also send `proto=1`, which no client needs: it is
-ignored like any key a client does not know.
+The value can be longer than one ATT PDU, so a server serves long reads
+(Read Blob) from the requested offset. `mtu` and `busy` are worked out when a
+read starts, at offset 0, and the server MUST serve the parts that follow for
+that device from the same value: parts of two values make a third one that
+was never sent. A client that can exchange the ATT MTU SHOULD still do so
+before it reads INFO, for servers before 0.4.0, which worked every part out
+anew, and because fewer parts are faster.
+
+Servers before 0.4.0 also send `proto=1`, which is ignored like any key a
+client does not know.
 
 INFO can be read by anyone in range, like the advertisement: `gatt`,
 `mtu`, `s2c_sdu` and `dle` tell the kind of system and of controller,
 `busy` that someone uses the GATT stream. The reason `busy (N sessions)`
 of a reply tells how many sessions there are.
-
-A client that can exchange the ATT MTU SHOULD do so before it reads INFO:
-`mtu` and `busy` are worked out at every read, so a value read in several
-parts can change between them.
 
 ### Reading INFO
 
@@ -386,7 +423,8 @@ without trusting its form:
 * Pairs are split at `;`, and a pair at its first `=`. A pair without
   `=`, an empty pair (after a trailing `;`) and a pair whose key the
   client does not know, an upper-case or an empty one included, are
-  ignored. Bytes that are no ASCII spoil only the pair they are in.
+  ignored. Bytes that are no ASCII spoil only the pair they are in: its
+  value is one the client does not understand.
 * A server MUST NOT send a key twice. Of a key that occurs twice
   anyway, a client takes the first occurrence and ignores the others,
   also when it does not understand the value of the first.
@@ -399,11 +437,13 @@ without trusting its form:
   of every `psm_` list, and so is one that repeats an earlier element: for
   `psm` this takes the place of the rule above. The "first four channels"
   are counted after that. A `psm_` list with another number of elements
-  than `psm` as it was sent, or with an element that the client cannot
-  parse or that is outside the range the key has, is ignored as a whole.
+  than `psm` as it was sent is ignored as a whole, and so is one with an
+  element that the client cannot parse or that is outside the range the key
+  has, also when that element belongs to a skipped PSM.
 * An element of `chan` or `gatt` that is not a number from 1 to 255 is
   skipped, and one that repeats another adds nothing. A value of which
-  nothing is left is treated as absent, except `gatt=0`.
+  nothing is left is treated as absent, except a `gatt` that is the single
+  number 0.
 * `psm` without `chan` and `chan` without `psm` mean that the server
   offers no channel.
 
@@ -425,6 +465,7 @@ psm=128,,129;chan=1                         : 128 129
 psm=128,x,129;chan=1;psm_mtu=1024,512,64    : 128/1024 129/64
 psm=128,x,129;chan=1;psm_mtu=1024,64        : 128 129
 psm=128,129;chan=1;psm_mtu=1024,10          : 128 129
+psm=128,x;chan=1;psm_mtu=1024,x             : 128
 psm=128,129,128;chan=01                     : 128 129
 psm=1,127,128,255,256;chan=1                : 128 255
 ```
@@ -433,8 +474,10 @@ What a client makes of an INFO that is not well formed, a key that
 occurs twice included, is among the
 [test vectors for the choice](#test-vectors-for-the-choice).
 
-The PSM characteristic carries the first PSM for iOS and macOS clients,
-which look for Apple's `CBUUIDL2CAPPSMCharacteristicString`.
+The PSM characteristic carries the first PSM under the UUID that Apple gives
+for it (`CBUUIDL2CAPPSMCharacteristicString`). It does not replace INFO: a
+client takes PSMs and versions from INFO, on iOS and macOS too, where
+`openL2CAPChannel` takes any PSM.
 
 ## L2CAP channel
 
@@ -480,28 +523,31 @@ option = type:u8 len:u8 value
   that it does not, and its range says what the client does then: the
   table of statuses below.
 - `options`: at most 1024 bytes. The options of a hello and those of a
-  reply are numbered apart: a type means one thing in a hello and may
-  mean another in a reply. Defined: in replies of any status but 0, type 1,
-  the reason (UTF-8). All other types, in hellos and in replies, are
-  reserved; type 200 is used by the test vectors as one that is not known,
-  and will not get a meaning. Receivers ignore types they do not
-  know, and type 1 in a reply with status 0, so options can be added
-  without breaking older peers. A server does not send the options of a
-  hello back. Of a reason that occurs twice the first counts; whether
-  another option may be repeated, and what that means, its description
-  will say. Options are cut off when the `len` of one goes beyond
-  `options_len`, and when a single byte is left at their end.
-- `probe`: `probe_len` bytes (at most 8192) of any content; clients send
-  2048, about the size of an SSH key exchange init, the first large message
-  of a session. The server sends its reply as soon as it has read the
-  hello's header and options, and well within the 3 seconds after which a
-  client takes the channel for stalled; then it writes back every probe
-  byte as it arrives, before anything of the SSH session: it does not wait for the
-  whole probe, and the echo comes in pieces of any size, whatever
+  reply are numbered apart: a type means one thing in a hello and may mean
+  another in a reply. Defined: in replies of any status but 0, type 1, the
+  reason (UTF-8, at most 255 bytes, cut between characters). All other
+  types, in hellos and in replies, are reserved; type 200 is used by the
+  test vectors as one that is not known, and will not get a meaning.
+  Receivers ignore types they do not know, and type 1 in a reply with
+  status 0, so options can be added without breaking older peers. A server
+  does not send the options of a hello back. Of a reason that occurs twice
+  the first counts; whether another option may be repeated, and what that
+  means, its description will say. Options are cut off when the `len` of
+  one goes beyond `options_len`, and when a single byte is left at their
+  end.
+- `probe`: `probe_len` bytes (at most 8192) of any content that gives
+  nothing away, since it goes out before anybody is authenticated; clients
+  send 2048, about the size of an SSH key exchange init, the first large
+  message of a session. The server sends its reply as soon as it has read
+  the hello's header and options, and well within the 3 seconds after which
+  a client takes the channel for stalled; then it writes back every probe
+  byte as it arrives, before anything of the SSH session: it does not wait
+  for the whole probe, and the echo comes in pieces of any size, whatever
   arrived at the server at a time. So the client MUST read the reply and
   the echo while it still sends the probe: a server that cannot write its
-  echo stops reading. The client sends nothing after the
-  probe until the whole echo has arrived; then SSH starts.
+  echo stops reading. The client sends nothing after the probe until the
+  whole echo has arrived; then SSH starts, and what comes after the last
+  byte of the echo, in the same SDU too, belongs to it.
 
 On an attempt whose SDUs are small in one direction (the client's receive
 MTU on it is at most 64 bytes, or the `psm_mtu` of the channel is:
@@ -517,34 +563,38 @@ need not know the status itself:
 
 | Status | What the client does | Named now | Reserved |
 |---|---|---|---|
-| 0 | has its session: the echo follows, then SSH | 0: accepted | |
+| 0 | has its session: in version 1 the echo follows, then SSH | 0: accepted | |
 | 1 to 63 | a final refusal: it ends the whole connection attempt, on every channel and on the GATT stream, and shows the reason | 1: refused, the general refusal | 2 to 63 |
-| 64 to 127 | this attempt only: the client goes on to its next attempt | 64: not on this channel | 65 to 127 |
+| 64 to 127 | this attempt only: the client goes on to its next attempt, which can be on the same channel with another receive MTU | 64: not on this attempt | 65 to 127 |
 | 128 to 191 | not now: the client ends the whole connection attempt and shows the reason; trying again later may work | 128: busy; 129: the server does not speak the version of the hello | 130 to 191 |
 | 192 to 255 | takes the attempt for failed and goes on to its next attempt | none | all |
 
-A reply with another status than 0 has `probe_len` 0 and no echo; the
-server closes the channel after it. The client ignores the `probe_len` of
-such a reply and the options it does not know. A reply with status 1 MUST
-have a reason option and any other such reply SHOULD; a client accepts one
-without. Reasons are text for people, for example `busy (N sessions)` when
-the server's session limit is reached, or `session unavailable` when it
-cannot start the SSH server; clients show them, or that none was given,
-and never parse them.
+A reply with another status than 0 has `probe_len` 0 and no echo. After it
+the server reads on and discards what arrives, and closes the channel when
+the client has closed it, or after 2 seconds: on some systems a close
+overtakes the data written before it, and the client would take the refusal
+for a failed channel. The client ignores the `probe_len` of such a reply and
+the options it does not know. A reply with status 1 MUST have a reason option
+and any other such reply SHOULD; a client accepts one without. Reasons are
+text for people; clients show them, or that none was given, and never parse
+them.
+
+Which status a server sends: 128 with a reason like `busy (4 sessions)` when
+its session limit is reached; 129 for a version it does not speak; 1 with a
+reason like `session unavailable` when it cannot start the SSH server or is
+stopping, and for every other refusal.
 
 A status that this specification adds comes from the range that says what a
 client is to do with it, so that a client older than the server does the
-right thing. A client that gets a status from 192 to 255 takes the attempt
-for failed, whatever else the reply has, and MUST NOT read it as a
-refusal: what such a status means is not said yet.
+right thing. What a status from 192 to 255 means is not said yet, so a
+client MUST NOT read one as a refusal.
 
 A client that got "not now" does not try again by itself: that is for its
 user to decide.
 
-Platform notes: the servers in this repository send the statuses 0 and 1,
-and 129 to a hello of another version than 1, which no client sends today, and their `busy (N sessions)` comes with status 1. Status 128 is
-there so that a later server can say "busy" in a way that a program can
-tell from a refusal.
+Platform notes: before 0.4.0 the servers in this repository sent `busy` with
+status 1; what older clients make of 128 is in
+[compatibility.md](compatibility.md).
 
 The client checks the reply and the echo, the form of a reply before its
 status: a reply that is not well formed is no refusal, whatever its status.
@@ -557,10 +607,9 @@ What ends an attempt, and what the client does then:
 | The handshake as a whole takes more than 30 seconds | closes the channel and makes its next attempt |
 | The reply does not start with `BLSH`, has another version than the hello, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
 | The echo differs from the probe, or the channel closes before the echo is complete | closes the channel and makes its next attempt |
-| The reply has a status from 1 to 63, a refusal | shows the reason, or that none was given, and ends the whole connection attempt: no further attempt, on a channel or on the GATT stream. The server's limit applies to every transport |
-| The reply has a status from 128 to 191, "not now" | shows the reason, or that none was given, in a way that tells it from a refusal, and ends the whole connection attempt in the same way |
-| The reply has a status from 64 to 127 or from 192 to 255 | closes the channel and makes its next attempt |
-| No attempt is left | uses the GATT stream where the platform has one and INFO names a version of it that the client speaks; otherwise there is [no transport](#pairs-without-a-common-transport) |
+| The reply is well formed and has another status than 0 | does what the table of statuses says for its range. Where that ends the connection attempt, there is no further attempt, on a channel or on the GATT stream: the server's limit applies to every transport. The user can tell "not now" from a refusal |
+| No attempt is left | uses the GATT stream where the platform has one and INFO names a version of it that the client speaks; otherwise there is [no transport](#pairs-without-a-common-transport). While INFO has `busy=1` it stays away from the stream and says that no channel works, that another client holds the stream, and that trying again later may work |
+| The GATT stream fails too: no HELLO in time, a CLOSE, no RX or TX | shows why and ends the connection attempt |
 
 The stall timeout runs from the moment the channel is open and starts
 again with every byte of the reply or the echo. It does not bound a peer
@@ -569,19 +618,19 @@ Both run also while the client cannot send its probe because the channel
 takes no more data: that is a stall like any other, and a refusal that
 arrives meanwhile counts.
 
-INFO comes from a device that is not authenticated, and more than a
-hundred PSMs fit in it, each of which can cost a stall timeout or more. So a client need not
-try them all: it MUST try the first four before it gives the channels up,
-and whether it goes on is its own choice. The clients in this repository
-do not.
+INFO comes from a device that is not authenticated, and more than a hundred
+PSMs fit in it, each of which can cost a stall timeout or more. So a client
+need not try them all: it MUST try the first four before it gives the
+channels up, and whether it goes on is its own choice. The clients in this
+repository do not.
 
 Whether the server answers a channel that it does not serve depends on
 how far the handshake came:
 
 * Once it has read a whole and valid hello, header and options, and
   decides not to run the session, the server MUST answer with a reply of
-  another status than 0 and then close the channel: the client learns
-  that the channel works, what to do next, and why.
+  another status than 0: the client learns that the channel works, what to
+  do next, and why.
 * A hello of a version that the server does not speak is valid as far as
   its header and options go, and gets status 129. What its `probe_len`
   says does not matter then.
@@ -591,11 +640,15 @@ how far the handshake came:
   longer than 1024 bytes or cut off, or asks for a probe of more than
   8192 bytes. It is also a channel whose hello, header and options, is
   not complete 10 seconds after the channel opened. A channel whose
-  probe has not all arrived 30 seconds after it opened has had its
-  reply, status 0, and is closed without another word.
+  handshake is not complete 30 seconds after it opened, the probe read and
+  the whole echo written, is closed without another word. A server need not
+  wait longer than that to get another reply out either.
 
-A channel counts against the session limit from its hello on, so while
-its probe is under way it does; before its hello it does not.
+A channel counts against the session limit from its hello on, so while its
+probe is under way it does; before its hello it does not. It gives its place
+back when the channel is closed, the link goes down or the server does not
+run the session, whatever the server still has to clean up: the place of a
+client's own failed attempt must not turn its next one away.
 
 The handshake shows that the channel carries data both ways before SSH
 starts; without it, a stalled channel looks like a hung login. The probe
@@ -641,7 +694,7 @@ The last pair shows the server's rule: a client that follows `chan` does
 not send version 2 to a server that says `chan=1`, unless the server
 changed after INFO was read. After the
 replies with the statuses 64 and 192 a client makes its next attempt;
-after the one with 128 it ends the connection attempt, as after a
+after those with 128 and 129 it ends the connection attempt, as after a
 refusal. The ends of the ranges are the statuses 1, 63, 64, 127, 128,
 191, 192 and 255.
 
@@ -656,9 +709,9 @@ each side says what it knows about itself, and the client starts with the
 attempt that fits.
 
 A receive MTU is **small** when it is at most 64 bytes. A Bluetooth stack
-is a **stalling** one when it is known to stall sending large SDUs to a
+is a **stalling** one when it was seen to stall sending large SDUs to a
 controller without the extension; today that is Apple's CoreBluetooth, and
-no other is known.
+no other was seen to.
 
 An attempt is one channel of the server and, for a client that can choose
 it, the client's receive MTU. Which receive MTUs such a client asks for,
@@ -683,8 +736,8 @@ Before its first attempt a client decides two things, each on its own:
 * **The channel to start with**, by whether its own sending would stall.
   When the client's own stack is a stalling one, and INFO has `dle=0` and a
   `psm_mtu` with a small receive MTU in it, it SHOULD take the first
-  channel whose `psm_mtu` is small before the others, with every receive
-  MTU. The other channels keep their order.
+  channel whose `psm_mtu` is small before the others: for each receive MTU
+  in turn, that channel comes first. The other channels keep their order.
 
 `s2c_sdu` never takes an attempt away: a client that follows it still has
 its other receive MTUs, the small one among them. A client that cannot
@@ -699,10 +752,9 @@ attempts in the default order and pays one stall timeout for each attempt
 that stalls.
 
 The later attempts make up for a hint that leads into a stall, and for
-nothing else. A hint that wrongly leads to small SDUs gives a session
-that works and is many times slower with bulk data, with nothing to show
-it. So a server MUST NOT send a hint it does not know to be true, and a
-client that starts with a smaller receive MTU than its largest, or with
+nothing else. A hint that wrongly leads to small SDUs gives a session that
+works and is many times slower with bulk data, with nothing to show it. So
+a client that starts with a smaller receive MTU than its largest, or with
 another channel than the first, because of a hint SHOULD say so to the
 user, or in a log that is written by default.
 
@@ -715,8 +767,10 @@ client MAY start there with the attempt that worked.
 
 A link can go down during the attempts. A client that then makes a new one
 for the same request of its user SHOULD go on with the attempts it has not
-made, or the same stall could take down every link in turn, and SHOULD
-make no more than three links before it gives up.
+made, or the same stall could take down every link in turn. The GATT stream
+gets a link of its own if need be. The attempts are finite, and so are the
+links. When the new INFO has another `psm`, the server has started anew, and
+so does the client.
 
 A server:
 
@@ -725,6 +779,9 @@ A server:
 * SHOULD send `dle=0` when it knows that its controller has no LE Data
   Length Extension, and MUST NOT send `dle=0` otherwise.
 * SHOULD send `psm_mtu` when it knows the receive MTU of its channels.
+* SHOULD, when it sends `dle=0` and can choose its receive MTUs, have a
+  channel with a small one among its first four, above all when it does not
+  serve the GATT stream: a client whose stack stalls has nothing else.
 
 #### Pairs without a common transport
 
@@ -744,8 +801,9 @@ own ([Versions](#versions)).
 A server that serves the GATT stream has neither gap, which is why it
 SHOULD. A client that ends up without a transport MUST say so, in a way
 that differs from a timeout and from a server that was not found: that
-every channel stalled, or that none worked, and that there is no GATT
-stream to fall back to. It SHOULD name the hint in INFO that explains
+every channel stalled, or that none worked, and why the GATT stream is no way
+out: the server has none, the client has none, or there is no version in
+common for it. It SHOULD name the hint in INFO that explains
 the stalls: `s2c_sdu`, or `dle=0` for a client whose own stack stalls.
 
 #### Test vectors for the choice
@@ -822,24 +880,31 @@ LE data length commands.
 ### Lifetime
 
 The session ends when either side closes the channel or the link goes
-down; the server then ends sshd's session (EOF, SIGHUP). A client MAY
+down; the server then ends sshd's session (EOF, SIGHUP). When sshd ends
+first, the server sends what it still had to say before it closes the
+channel, with a time limit for a client that takes no more data, and leaves
+the close to the client for up to 2 seconds, as after a refusal. A client MAY
 open several channels on one link, one session each.
 
-The server does not disconnect a link that carries a channel or a session
-of the GATT stream. A link that carries neither is the server's to
-disconnect, but not while the client may still be making its attempts: the
-server MUST leave it alone for thirty seconds after the client connected,
-last read INFO or closed its last channel, whichever came last. After that
-it MAY disconnect the link at any time, and a client MUST NOT rely on an
-idle link staying up. Two things end the wait early: the end of a session
-of the GATT stream, one that was turned away or never got through its
-handshake included, since the client's attempts on channels are over then
-([Session](#session), step 4), and a server that stops. A server MAY also stop waiting, whatever the client read meanwhile, when no session
-has begun for 120 seconds since the client connected or since the last
-session ended, so that nobody holds a link for ever without using it. A
-session begins, for this, when the handshake of its channel or stream is
-complete. What the user does then is between the SSH client and sshd, which
-has a time limit of its own for the login.
+The server does not disconnect a link that carries a channel, a session of
+the GATT stream or a handshake of one. A link that carries none of these,
+and on which the client has used the service, is the server's to disconnect,
+but not while the client may still be making its attempts: the server MUST
+leave it alone for thirty seconds after the client connected, last read INFO
+or closed its last channel, whichever came last. After that it MAY disconnect
+the link at any time, and a client MUST NOT rely on an idle link staying up:
+it gives the opening of a channel less than thirty seconds. Three things end
+the wait early:
+
+* the end of a session of the GATT stream, one that was turned away or never
+  got through its handshake included, since the client's attempts on channels
+  are over then ([Session](#session), step 4);
+* a server that runs short of links or memory: it MAY disconnect any link
+  that carries no session, and refuse channels when they are opened;
+* a server that stops.
+
+A server goes on advertising while it can take another link, and MAY stop
+while it cannot.
 
 A client that reuses a link SHOULD read INFO before it opens its channel.
 This makes the loss of the new channel unlikely, not impossible: a
@@ -853,17 +918,19 @@ Linux reports a peer's close or a lost link on an L2CAP socket as an
 error (`ECONNRESET`, `ECONNABORTED`, `ETIMEDOUT`), not as end of file;
 the errno names the HCI reason.
 
-Platform notes: Linux clients open the channel through the kernel (`AF_BLUETOOTH`,
-`BTPROTO_L2CAP`, `BT_SECURITY_LOW`), bluetoothd is not involved; Android
-uses `BluetoothDevice.createInsecureL2capChannel` (API 29); iOS and macOS
-`CBPeripheral.openL2CAPChannel`. Web Bluetooth and Windows have no L2CAP
-API and use the GATT stream.
+Platform notes: Linux clients open the channel through the kernel
+(`AF_BLUETOOTH`, `BTPROTO_L2CAP`, `BT_SECURITY_LOW`), bluetoothd is not
+involved; Android uses `BluetoothDevice.createInsecureL2capChannel` (API
+29); iOS and macOS `CBPeripheral.openL2CAPChannel`. Web Bluetooth and
+Windows have no L2CAP API and use the GATT stream.
 
 ## GATT stream: BleStream v1
 
 BleStream carries one reliable, ordered, flow-controlled byte stream in each
 direction over the RX and TX characteristics. Every ATT write to RX and
-every notification on TX carries exactly one frame. A frame never exceeds
+every notification on TX carries exactly one frame. A frame goes to the
+device it is for and to no other: many GATT libraries notify every
+subscriber unless told otherwise. A frame never exceeds
 min(ATT_MTU − 3, 500) bytes. The 500 byte cap leaves room below the 512
 byte attribute limit: BlueZ acting as GATT client was seen to drop larger
 writes without response when EATT is enabled.
@@ -871,7 +938,8 @@ writes without response when EATT is enabled.
 The client writes RX with write without response or with write request
 (write with response); the server treats both alike. Either way a frame
 fits in one ATT PDU: long writes (Prepare/Execute Write), which split a
-value across PDUs, are not allowed.
+value across PDUs, are not allowed, and a server MAY refuse them with an ATT
+error.
 
 BleStream relies on the link layer for reliable, ordered delivery and
 assumes a single ATT bearer: the connection's unenhanced ATT bearer. With
@@ -890,12 +958,14 @@ offset 1   u16 LE  sequence number
 offset 3   ...     payload
 ```
 
-Each direction numbers its frames 0, 1, 2, … (wrapping at 65536); every frame
-type consumes a number. The receiver processes frames strictly in sequence
-order. As a tolerance, not a guarantee, a frame that arrives early (up to 64
-ahead) is held until the gap is filled; anything else is a protocol error.
-Implementations log a warning on the first early frame, since on a single
-bearer it does not happen.
+Each direction numbers its frames 0, 1, 2, … (wrapping at 65536); every
+frame type consumes a number. The receiver processes frames strictly in
+sequence order. As a tolerance, not a guarantee, a frame that arrives early
+(up to 64 ahead) is held until the gap is filled; anything else, a second
+frame with the number of a held one included, is a protocol error. A
+receiver short of memory MAY hold fewer, or none, and take what it cannot
+hold for a protocol error. Implementations log a warning on the first early
+frame, since on a single bearer it does not happen.
 
 | Type | Name | Payload |
 |---|---|---|
@@ -911,10 +981,13 @@ extensions ([How the protocol is extended](#how-the-protocol-is-extended)).
 CLOSE reasons: 0 normal, 1 busy (another client holds the stream, or the
 session limit is reached), 2 protocol error, 3 session unavailable (server
 could not start sshd, or is shutting down), 4 timeout. A CLOSE without a
-payload has reason 0; a receiver takes a reason it does not know for an
-error of the peer.
+payload has reason 0; a receiver takes a reason it does not know, all of
+which are reserved, for an error of the peer. A CLOSE is one frame, so its
+message is cut, between characters, to what fits.
 
-Protocol errors, answered with CLOSE reason 2: a frame shorter than its
+Protocol errors, answered with CLOSE reason 2, besides those named elsewhere
+(numbers out of order, a second HELLO, another version, more DATA than
+granted): a frame shorter than its
 header, a frame of an unknown type, a HELLO that is shorter than its
 fixed part or has another magic, and a CREDIT whose payload is not 4
 bytes long. Before the peer's HELLO only a HELLO with sequence number 0
@@ -923,18 +996,23 @@ can be such an error; everything else is ignored then
 
 ### Session
 
-1. The client connects, subscribes to TX notifications and sends HELLO on RX
-   (sequence 0). The server sends its HELLO on TX once both characteristics are
-   in use. Both HELLOs may cross; neither side sends DATA before it has
-   received the peer's HELLO. The client's HELLO has the version it chose
+1. The client reads INFO and stays away while it has `busy=1`: the GATT
+   stream carries one session at a time. When it read INFO before it tried
+   the channels, which can take many seconds, it SHOULD read it again right
+   before it subscribes; one that cannot acts on the value it has. It
+   subscribes to TX notifications and sends HELLO on RX (sequence 0). The
+   server sends its HELLO on TX once both characteristics are in use. Both
+   HELLOs may cross; neither side sends DATA before it has received the
+   peer's HELLO. The client's HELLO has the version it chose
    ([Versions](#versions)), 1 today, and the client does not wait for the
    server's before it sends it. A server that speaks more than one version
    waits for the client's HELLO and answers in its version.
 2. Until the peer's HELLO has arrived, a side accepts only a HELLO or a
    CLOSE (e.g. busy) with sequence number 0 and silently ignores every
    other packet: on a reused connection, frames of the previous session (a
-   late CLOSE, a CREDIT in flight) can still arrive. A second HELLO or an
-   unsupported version ends the session with CLOSE reason 2.
+   late CLOSE, a CREDIT in flight) can still arrive. A second HELLO, a
+   version that the side does not speak and, for the client, another version
+   than that of its own HELLO end the session with CLOSE reason 2.
 3. After the handshake the server starts the SSH session; the stream then
    carries raw SSH protocol bytes in both directions.
 4. Either side ends the session with CLOSE. The server then drops the BLE
@@ -942,9 +1020,13 @@ can be such an error; everything else is ignored then
    leaves the client some seconds to disconnect first (blessh: 10). In
    that time a client MAY start a new session on the same connection
    instead, with a new HELLO and sequence numbers that start at 0 again:
-   this is the reused connection of step 2. A BLE disconnect without
-   CLOSE ends the session as well; the server never resumes a session on
-   a new connection.
+   this is the reused connection of step 2; servers before 0.4.0 can drop
+   the connection under it. A BLE disconnect without CLOSE ends the session
+   as well; the server never resumes a session on a new connection.
+5. A device that subscribes while another one holds the stream gets CLOSE 1,
+   and the server drops its connection if the link carries no channel. Where
+   the platform tells devices apart, what a device writes that does not hold
+   the stream never touches the session of the one that does.
 
 The server allows the handshake 10 s (default) after the client starts using
 the characteristics, and a client SHOULD wait no longer for the server's
@@ -952,19 +1034,13 @@ HELLO.
 
 ### Why a turned-away client must not subscribe
 
-The GATT stream carries one session at a time. INFO says `busy=1` while
-another device holds it, and a client that reads it leaves without
-subscribing: BlueZ closes another device's notification socket when a
-subscribed device disconnects (5.82 to at least 5.87), and before 5.69 all
-devices share one write socket, so a second subscriber can end the first
-client's session, by mistake or on purpose. Clients that subscribe anyway
-get CLOSE 1, with that risk, and the server drops their connection if the
-link carries no channel. `busy` is what held at the read, so a client
-SHOULD read INFO again right before it subscribes when its last read is
-not fresh: when it read INFO before it tried the channels, which can take
-many seconds. It stays away while that read says `busy=1`. A client that
-cannot read INFO again acts on the value it has. The L2CAP channel has
-none of this: every channel is its own socket.
+A second subscriber can end the first client's session, by mistake or on
+purpose, before the server can turn it away: BlueZ closes another device's
+notification socket when a subscribed device disconnects (5.82 to at least
+5.87), and before 5.69 all devices share one write socket. Hence `busy`, and
+hence the fresh read of it. Two programs on one device share one link, and
+`busy` does not tell them of each other. The L2CAP channel has none of this:
+every channel is its own socket.
 
 ### Flow control
 
@@ -973,7 +1049,8 @@ Each side announces in HELLO how many DATA payload bytes it can buffer
 each DATA frame subtracts its payload length, and each CREDIT frame adds its
 value. DATA is only sent while the counter is positive and never exceeds it.
 A window of 0 is allowed: the peer then sends no DATA until a CREDIT
-arrives. The counter can grow beyond 2^32 − 1 and MUST NOT wrap.
+arrives. The counter can grow beyond 2^32 − 1 and MUST NOT wrap; it MAY stop
+at a maximum.
 
 The receiver returns credit as the application consumes data (written to sshd
 or handed to the SSH library), batching CREDIT frames once at least a quarter
@@ -984,8 +1061,8 @@ Control frames (HELLO, CREDIT, CLOSE) are not subject to credit.
 
 Rationale: BlueZ queues notifications without limit and drops writes without
 response if the daemon falls behind, and mobile stacks offer no backpressure
-for notifications. Credits bound every queue on the path; the link layer is
-already reliable, so no retransmission is needed.
+for notifications. With credits the receiver bounds every queue on the path;
+the link layer is already reliable, so no retransmission is needed.
 
 ### Client rules
 
@@ -993,14 +1070,17 @@ already reliable, so no retransmission is needed.
   writes outstanding (Android: wait for `onCharacteristicWrite`; iOS: wait for
   `canSendWriteWithoutResponse`). Where writes without response can be lost
   silently (a lost frame ends the session), use write with response, one
-  write at a time; uplink throughput is lower.
+  write at a time; uplink throughput is lower. A web page cannot tell, so it
+  SHOULD use write with response, and it does one GATT operation at a time,
+  the writes of CREDIT frames included: the browser may reject a second one.
 * Frame size = min(negotiated ATT MTU − 3, 500) (Android: request MTU 517
-  first). A client that cannot query the MTU (Web Bluetooth) uses the `mtu`
-  key of INFO. The value is that of the read, and such a client cannot see
-  the MTU exchange, so it reads INFO for this last, just before it starts
-  the stream. Without the key, it starts at 20 and
-  may raise the size to the longest TX notification received: one bearer
-  has one MTU for both directions.
+  first; iOS and macOS: `maximumWriteValueLength(for: .withoutResponse)`,
+  at most 500, for either write type). A client that cannot query the MTU
+  (Web Bluetooth) uses the `mtu` key of INFO. The value is that of the
+  read, and such a client cannot see the MTU exchange, so it reads INFO for
+  this last, just before it starts the stream. Without the key, it starts
+  at 20 and may raise the size to the longest TX notification received: one
+  bearer has one MTU for both directions.
 * Pass DATA bytes to the SSH layer unchanged; never decode text per packet.
 
 ### Test vectors

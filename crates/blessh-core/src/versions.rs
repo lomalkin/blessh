@@ -127,6 +127,20 @@ pub fn channel_version(info: &str, client: &[u8]) -> Option<u8> {
     highest_common(&of_channels(info), client)
 }
 
+/// Why the GATT stream of this server is not there for a client that speaks
+/// `client`: the server has none, or none in a version of the client.
+pub fn no_stream(info: &str, client: &[u8]) -> String {
+    let server = of_stream(info);
+    if server.is_empty() {
+        return "the server has no GATT stream".into();
+    }
+    format!(
+        "there is no version in common for the GATT stream (the server speaks {}, this client {})",
+        list(&server),
+        list(client)
+    )
+}
+
 /// The transports to use with the server that sent `info`, or why there is
 /// none.
 pub fn choose(info: &str, client: &Speaks) -> Result<Transports, NoTransport> {
@@ -216,7 +230,7 @@ mod tests {
             assert_eq!(got, cells[4], "{info}, client {} {}", cells[2], cells[3]);
             checked += 1;
         }
-        assert_eq!(checked, 23, "test vectors read from the document");
+        assert_eq!(checked, 24, "test vectors read from the document");
     }
 
     #[test]
@@ -241,6 +255,19 @@ mod tests {
         let mixed = message("psm=128;chan=1;gatt=2", &[2], &[1]);
         assert!(mixed.ends_with("this client 1)"), "{mixed}");
         assert_eq!(message("gatt=0", &[1], &[1]), NOTHING_OFFERED);
+    }
+
+    #[test]
+    fn a_stream_of_another_version_is_not_a_missing_one() {
+        assert_eq!(
+            no_stream("psm=128;chan=1;gatt=0", &[1]),
+            "the server has no GATT stream"
+        );
+        assert_eq!(
+            no_stream("psm=128;chan=1;gatt=2,3", &[1]),
+            "there is no version in common for the GATT stream (the server speaks 2,3, this \
+             client 1)"
+        );
     }
 
     #[test]

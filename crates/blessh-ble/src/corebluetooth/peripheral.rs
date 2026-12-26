@@ -46,6 +46,8 @@ struct Ivars {
     events: Mutex<mpsc::Sender<Event>>,
     name: String,
     psm: Mutex<Option<u16>>,
+    /// The INFO each central is reading, by its identifier.
+    reads: Mutex<protocol::LongReads<String>>,
 }
 
 fn result(error: Option<&NSError>) -> Result<(), String> {
@@ -108,23 +110,35 @@ define_class!(
             // SAFETY: no preconditions.
             let uuid = uuid_of(&*unsafe { request.characteristic().UUID() });
             let psm = *self.ivars().psm.lock().unwrap();
+            // SAFETY: no preconditions.
+            let offset = unsafe { request.offset() }.min(u16::MAX as usize) as u16;
+            // SAFETY: no preconditions.
+            let central = unsafe { request.central() };
+            // SAFETY: no preconditions.
+            let device = unsafe { central.identifier().UUIDString() }.to_string();
+            let mut reads = self.ivars().reads.lock().unwrap();
             let value = if uuid == INFO_UUID.to_string() {
-                // SAFETY: no preconditions.
-                let mtu =
-                    unsafe { request.central().maximumUpdateValueLength() }.min(65532) as u16 + 3;
-                let psms: Vec<u16> = psm.into_iter().collect();
-                // Large SDUs from CoreBluetooth were seen to stall towards
-                // a peer whose controller has no LE Data Length Extension.
-                let hints = protocol::Hints {
-                    s2c_sdu: Some(protocol::SMALL_MTU),
-                    ..Default::default()
-                };
-                // No GATT stream on macOS yet.
-                format!(
-                    "{};gatt=0",
-                    protocol::info(&self.ivars().name, mtu, false, &psms, &hints)
-                )
-                .into_bytes()
+                // The later parts of a long read come from the value of its
+                // first one.
+                reads.value(&device, offset).unwrap_or_else(|| {
+                    // SAFETY: no preconditions.
+                    let mtu = unsafe { central.maximumUpdateValueLength() }.min(65532) as u16 + 3;
+                    let psms: Vec<u16> = psm.into_iter().collect();
+                    // Large SDUs from CoreBluetooth were seen to stall towards
+                    // a peer whose controller has no LE Data Length Extension.
+                    let hints = protocol::Hints {
+                        s2c_sdu: Some(protocol::SMALL_MTU),
+                        ..Default::default()
+                    };
+                    // No GATT stream on macOS yet.
+                    let v = format!(
+                        "{};gatt=0",
+                        protocol::info(&self.ivars().name, mtu, false, &psms, &hints)
+                    )
+                    .into_bytes();
+                    reads.keep(device, &v);
+                    v
+                })
             } else if uuid == PSM_UUID.to_string() {
                 psm.unwrap_or(0).to_le_bytes().to_vec()
             } else {
@@ -134,8 +148,7 @@ define_class!(
                 };
                 return;
             };
-            // SAFETY: no preconditions.
-            let offset = unsafe { request.offset() }.min(u16::MAX as usize) as u16;
+            drop(reads);
             match protocol::read_at(&value, offset) {
                 Some(part) => {
                     // SAFETY: the request came from this manager.
@@ -200,6 +213,7 @@ impl Delegate {
             events: Mutex::new(events),
             name,
             psm: Mutex::new(None),
+            reads: Mutex::default(),
         });
         // SAFETY: NSObject's init has no preconditions.
         unsafe { msg_send![super(this), init] }

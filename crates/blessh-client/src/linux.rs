@@ -347,8 +347,7 @@ async fn find(
                 }
                 Some(t) if probing && probed.insert(addr) => match probe(local, &dev).await {
                     Ok((link, info))
-                        if protocol::info_value(&info, "name")
-                            .is_some_and(|n| name::same(n, t)) =>
+                        if protocol::info_name(&info).is_some_and(|n| name::same(n, t)) =>
                     {
                         return Ok(Some(Found {
                             dev,
@@ -357,7 +356,7 @@ async fn find(
                     }
                     Ok((link, info)) => {
                         release(&dev, link, !others_use(addr)).await;
-                        let real = protocol::info_value(&info, "name").unwrap_or_default();
+                        let real = protocol::info_name(&info).unwrap_or_default();
                         debug!("{addr} ({name:?}) is {real:?}, not {t:?}");
                         if let Some((_, n)) = seen.iter_mut().find(|(a, _)| *a == addr) {
                             *n = real.to_owned();
@@ -712,8 +711,7 @@ fn shared_info(info: &str) -> String {
 /// it was chosen by.
 fn check_name(info: &str, args: &ProxyArgs) -> Result<()> {
     if let (Some(device), Some(target)) = (&args.device, &args.target) {
-        let n = protocol::info_value(info, "name").unwrap_or_default();
-        if !name::same(n, target) {
+        if let Some(n) = protocol::info_name(info).filter(|n| !name::same(n, target)) {
             return Err(format!("{device} is now the server {n:?}, not {target:?}").into());
         }
     }
@@ -824,7 +822,7 @@ async fn session(
     };
     let name = info
         .as_deref()
-        .and_then(|i| protocol::info_value(i, "name"))
+        .and_then(|i| protocol::info_name(i))
         .map_or(bluez_name.clone(), str::to_owned);
     if let Some(i) = &info {
         info!("server info: {}", printable(i));
@@ -1006,7 +1004,10 @@ async fn gatt_session(
     // stream (see the server); leave without it. `info` is as fresh as
     // this client can have it: read after the channels, if any were tried.
     if info.is_some_and(protocol::info_busy) {
-        return Err("server is busy: another client holds the GATT stream".into());
+        return Err(
+            "server is busy: another client holds the GATT stream; trying again later may work"
+                .into(),
+        );
     }
     if let Some(why) = eatt_hint() {
         warn!(
@@ -1202,7 +1203,8 @@ async fn open_channel(
             }
         }
     }
-    let why = protocol::no_transport(info, all_stalled, "the server has no GATT stream", &client);
+    let no_stream = versions::no_stream(info, protocol::VERSIONS);
+    let why = protocol::no_transport(info, all_stalled, &no_stream, &client);
     Ok(Opened::None { why })
 }
 

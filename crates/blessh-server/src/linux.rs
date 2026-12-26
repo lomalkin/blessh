@@ -674,6 +674,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     let holder: Arc<std::sync::Mutex<Option<Address>>> = Arc::default();
     let (info_holder, info_adapter, info_sessions) =
         (holder.clone(), adapter.clone(), sessions.clone());
+    let info_reads: Arc<std::sync::Mutex<protocol::LongReads<Address>>> = Arc::default();
     let (rx_control, rx_handle) = characteristic_control();
     let (tx_control, tx_handle) = characteristic_control();
     let mut characteristics = vec![
@@ -692,13 +693,25 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         .last_activity
                         .insert(req.device_address, Instant::now());
                     let holder = *info_holder.lock().unwrap();
-                    let (adapter, name, psms, psm_mtu) = (
+                    let (adapter, name, psms, psm_mtu, reads) = (
                         info_adapter.clone(),
                         info_name.clone(),
                         info_psms.clone(),
                         psm_mtu.clone(),
+                        info_reads.clone(),
                     );
                     async move {
+                        let part = |v: &[u8]| {
+                            protocol::read_at(v, req.offset)
+                                .map(<[u8]>::to_vec)
+                                .ok_or(ReqError::InvalidOffset)
+                        };
+                        // The later parts of a long read come from the value
+                        // of its first one.
+                        let started = reads.lock().unwrap().value(&req.device_address, req.offset);
+                        if let Some(v) = started {
+                            return part(&v);
+                        }
                         let busy = match holder {
                             Some(h) if h != req.device_address => is_connected(&adapter, h).await,
                             _ => false,
@@ -709,9 +722,8 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             s2c_sdu: None,
                         };
                         let v = protocol::info(&name, req.mtu, busy, &psms, &hints).into_bytes();
-                        protocol::read_at(&v, req.offset)
-                            .map(<[u8]>::to_vec)
-                            .ok_or(ReqError::InvalidOffset)
+                        reads.lock().unwrap().keep(req.device_address, &v);
+                        part(&v)
                     }
                     .boxed()
                 }),
@@ -1388,13 +1400,6 @@ async fn accept_loop(
     }
 }
 
-/// Refuses a session on an L2CAP channel in the handshake reply, then
-/// closes the channel.
-async fn refuse(mut stream: Stream, hello: &channel::Header, reason: &str) {
-    let _ = channel::refuse(&mut stream, hello, channel::REFUSED, reason).await;
-    let _ = stream.shutdown().await;
-}
-
 /// Runs one session over an L2CAP channel: raw SSH between the channel and
 /// the session socket. Logged like a GATT session, with the same id in the
 /// session unit's journal.
@@ -1430,7 +1435,6 @@ async fn run_l2cap_session(
             hello.version
         );
         let _ = channel::refuse_version(&mut stream, &hello).await;
-        let _ = stream.shutdown().await;
         return;
     }
     let Some(counted) = Counted::admit(&sessions, addr, args.max_sessions) else {
@@ -1438,12 +1442,8 @@ async fn run_l2cap_session(
             "{addr}: session {id}: refused, {} sessions in progress",
             args.max_sessions
         );
-        refuse(
-            stream,
-            &hello,
-            &format!("busy ({} sessions)", args.max_sessions),
-        )
-        .await;
+        let reason = format!("busy ({} sessions)", args.max_sessions);
+        let _ = channel::refuse(&mut stream, &hello, channel::BUSY, &reason).await;
         return;
     };
     let preamble = Preamble {
@@ -1465,8 +1465,9 @@ async fn run_l2cap_session(
                 "{addr}: session {id}: cannot start session via {}: {e}",
                 args.session_socket.display()
             );
-            refuse(stream, &hello, "session unavailable").await;
             drop(counted);
+            let reason = "session unavailable";
+            let _ = channel::refuse(&mut stream, &hello, channel::REFUSED, reason).await;
             return;
         }
     };
@@ -1479,7 +1480,7 @@ async fn run_l2cap_session(
     let stopping = async {
         let _ = shutdown.wait_for(|s| *s).await;
     };
-    let result = relay::run(stream, local, bluez::is_link_end, stopping).await;
+    let result = relay::serve(stream, local, bluez::is_link_end, stopping).await;
     let (end, from_client, to_client) = match &result {
         Ok(o) => (
             match &o.end {

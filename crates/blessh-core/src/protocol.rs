@@ -627,6 +627,48 @@ pub fn no_transport(info: &str, all_stalled: bool, no_gatt: &str, client: &Clien
 pub const NOTHING_OFFERED: &str =
     "the server offers no L2CAP channel that this client can use, and has no GATT stream";
 
+/// The server's name in INFO; None when there is none, or one that breaks
+/// the rules for names.
+pub fn info_name(info: &str) -> Option<&str> {
+    info_value(info, "name").filter(|n| crate::name::check(n).is_ok())
+}
+
+/// The INFO values that devices are reading. A long value is read in
+/// several parts, and all of them have to come from the value that the read
+/// at offset 0 found: `mtu` and `busy` can change in between.
+pub struct LongReads<K> {
+    values: std::collections::HashMap<K, (std::time::Instant, Vec<u8>)>,
+}
+
+/// How long a value is kept for a device: a read takes seconds at most.
+const READ_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl<K> Default for LongReads<K> {
+    fn default() -> Self {
+        Self {
+            values: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl<K: std::hash::Hash + Eq> LongReads<K> {
+    /// The value to go on with for a read of `device` at `offset`; None when
+    /// a new one has to be made (and given to `keep`).
+    pub fn value(&self, device: &K, offset: u16) -> Option<Vec<u8>> {
+        if offset == 0 {
+            return None;
+        }
+        self.values.get(device).map(|(_, v)| v.clone())
+    }
+
+    /// Keeps the value that a read of `device` started with.
+    pub fn keep(&mut self, device: K, value: &[u8]) {
+        self.values.retain(|_, (at, _)| at.elapsed() < READ_KEPT);
+        self.values
+            .insert(device, (std::time::Instant::now(), value.to_vec()));
+    }
+}
+
 /// The part of an attribute value a read at `offset` returns (ATT Read Blob
 /// continues a value longer than the MTU); `None` if the offset is past the
 /// end.
@@ -638,8 +680,43 @@ pub fn read_at(value: &[u8], offset: u16) -> Option<&[u8]> {
 mod info_tests {
     use super::{
         attempts, info, info_busy, info_channels, info_dle, info_psms, info_s2c_sdu, no_transport,
-        read_at, Client, Hints, MAX_INFO,
+        read_at, Client, Hints, LongReads, MAX_INFO,
     };
+
+    #[test]
+    fn a_long_read_is_served_from_one_value() {
+        // As a server does: `busy` appears while two devices read.
+        let mut reads = LongReads::default();
+        let mut read = |device: u8, offset: u16, now: &str| {
+            let v = reads.value(&device, offset).unwrap_or_else(|| {
+                reads.keep(device, now.as_bytes());
+                now.as_bytes().to_vec()
+            });
+            String::from_utf8(read_at(&v, offset).unwrap().to_vec()).unwrap()
+        };
+        let (before, after) = (
+            "name=pi;mtu=23;psm=128;chan=1",
+            "name=pi;mtu=23;busy=1;psm=128;chan=1",
+        );
+        assert_eq!(read(1, 0, before), before);
+        assert_eq!(read(1, 22, after), before[22..]);
+        assert_eq!(read(2, 0, after), after);
+        assert_eq!(read(1, 22, after), before[22..]);
+        assert_eq!(read(2, 22, before), after[22..]);
+        // The next read starts over.
+        assert_eq!(read(1, 0, after), after);
+        assert_eq!(read(1, 22, before), after[22..]);
+        // A part of a read whose start was not seen.
+        assert_eq!(read(3, 5, before), before[5..]);
+    }
+
+    #[test]
+    fn a_name_that_breaks_the_rules_is_none() {
+        assert_eq!(super::info_name("name=my-pi;chan=1"), Some("my-pi"));
+        for i in ["chan=1", "name=", "name=-pi", "name=a b", "name=a\u{1b}[2J"] {
+            assert_eq!(super::info_name(i), None, "{i:?}");
+        }
+    }
 
     #[test]
     fn info_value() {
@@ -784,7 +861,7 @@ mod info_tests {
             assert_eq!(list.join(" "), expected.trim(), "{info}");
             checked += 1;
         }
-        assert_eq!(checked, 6, "test vectors read from the document");
+        assert_eq!(checked, 7, "test vectors read from the document");
     }
 
     const USUAL: u16 = 1024;

@@ -403,29 +403,55 @@ fn timed_out(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, what.to_owned())
 }
 
+/// How long a server waits for the peer to close a channel that it has
+/// nothing more to say on, before it closes the channel itself. On some
+/// systems a close overtakes the data written before it.
+pub const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Reads and discards what arrives until the peer closes the channel, for
+/// at most `limit`.
+pub async fn wait_closed<R: AsyncRead + Unpin>(r: &mut R, limit: Duration) {
+    let mut buf = vec![0u8; 1024];
+    let discard = async { while matches!(r.read(&mut buf).await, Ok(n) if n > 0) {} };
+    let _ = tokio::time::timeout(limit, discard).await;
+}
+
 /// Server side, second half: does not run the session and says why, with
-/// `status`.
-pub async fn refuse<W: AsyncWrite + Unpin>(
-    w: &mut W,
+/// `status`; then lets the client close the channel, so that the reply
+/// arrives, and closes it otherwise after `CLOSE_WAIT`.
+pub async fn refuse<S: AsyncRead + AsyncWrite + Unpin>(
+    s: &mut S,
     hello: &Header,
     status: u8,
     reason: &str,
 ) -> io::Result<()> {
     let opts = encode_options(&vec![(OPT_REASON, reason.as_bytes().to_vec())]);
-    w.write_all(&header(hello.version, status, 0, &opts))
-        .await?;
-    w.flush().await
+    let reply = header(hello.version, status, 0, &opts);
+    let send = async {
+        s.write_all(&reply).await?;
+        s.flush().await
+    };
+    // A client that takes no data must not hold the channel for ever.
+    tokio::time::timeout(Duration::from_secs(HANDSHAKE_SECS), send)
+        .await
+        .unwrap_or_else(|_| Err(timed_out("the reply could not be sent")))?;
+    wait_closed(s, CLOSE_WAIT).await;
+    let _ = tokio::time::timeout(CLOSE_WAIT, s.shutdown()).await;
+    Ok(())
 }
 
 /// Server side, second half: tells a client whose hello has a version that
 /// is not spoken here which ones are.
-pub async fn refuse_version<W: AsyncWrite + Unpin>(w: &mut W, hello: &Header) -> io::Result<()> {
+pub async fn refuse_version<S: AsyncRead + AsyncWrite + Unpin>(
+    s: &mut S,
+    hello: &Header,
+) -> io::Result<()> {
     let reason = format!(
         "this server does not speak version {} of the L2CAP channel, only {}",
         hello.version,
         crate::versions::list(VERSIONS)
     );
-    refuse(w, hello, NOT_THIS_VERSION, &reason).await
+    refuse(s, hello, NOT_THIS_VERSION, &reason).await
 }
 
 /// `accept` until `deadline` at the latest; an error of the kind `TimedOut`
@@ -768,7 +794,7 @@ mod tests {
 
     /// A hello of a version that is not spoken gets status 129 in its own
     /// version, as in the last pair of the test vectors of docs/protocol.md.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_reply_to_another_version_matches_the_protocol_test_vector() {
         let doc = include_str!("../../../docs/protocol.md");
         let hex = |after: &str| -> Vec<u8> {
@@ -794,7 +820,7 @@ mod tests {
 
     /// Whatever else a hello of another version says, the server answers
     /// it, and does not take it for one of its own.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_hello_of_another_version_is_answered_whatever_its_probe() {
         for probe in [0, 4, MAX_PROBE + 1, u16::MAX] {
             let (mut c, mut s) = tokio::io::duplex(4096);
@@ -867,6 +893,32 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    /// After a refusal the server leaves the close to the client, reads what
+    /// still comes, and closes the channel itself after `CLOSE_WAIT`.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_is_not_overtaken_by_the_close() {
+        for client_closes in [true, false] {
+            let (mut c, mut s) = tokio::io::duplex(64);
+            let server = tokio::spawn(async move {
+                let hello = read_hello(&mut s).await.unwrap();
+                let started = tokio::time::Instant::now();
+                refuse(&mut s, &hello, BUSY, "no").await.unwrap();
+                started.elapsed()
+            });
+            c.write_all(&header(1, 0, 2048, &[])).await.unwrap();
+            // More than fits: it goes through because the server reads on.
+            c.write_all(&[0; 2048]).await.unwrap();
+            assert_eq!(read_header(&mut c).await.unwrap().code, BUSY);
+            if client_closes {
+                drop(c);
+                assert_eq!(server.await.unwrap(), Duration::ZERO);
+            } else {
+                assert_eq!(c.read(&mut [0; 8]).await.unwrap(), 0);
+                assert_eq!(server.await.unwrap(), CLOSE_WAIT);
+            }
+        }
     }
 
     /// A stall timeout as long as the whole handshake may take, or longer,
@@ -972,7 +1024,7 @@ mod tests {
 
     /// The flags of a hello are reserved: the client sets none, and the
     /// server answers the same whatever they are.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hello_flags_are_reserved() {
         let (mut c, mut s) = tokio::io::duplex(4096);
         tokio::spawn(async move { client(&mut c, VERSION, 4, STALL, LONG).await });
