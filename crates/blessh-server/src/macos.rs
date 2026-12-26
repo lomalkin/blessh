@@ -292,14 +292,10 @@ async fn run_session(
     let id = session::new_id();
     let started = Instant::now();
     info!("{central}: session {id}: client connected (l2cap)");
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, channel::read_hello(&mut stream)).await {
-        Ok(Ok(h)) => h,
-        Ok(Err(e)) => {
+    let hello = match channel::read_hello_within(&mut stream, HELLO_TIMEOUT).await {
+        Ok(h) => h,
+        Err(e) => {
             info!("{central}: session {id}: no blessh hello: {e}");
-            return;
-        }
-        Err(_) => {
-            info!("{central}: session {id}: no hello in time");
             return;
         }
     };
@@ -312,6 +308,7 @@ async fn run_session(
         let _ = channel::refuse(
             &mut stream,
             &hello,
+            channel::REFUSED,
             &format!("busy ({} sessions)", args.max_sessions),
         )
         .await;
@@ -330,17 +327,14 @@ async fn run_session(
                 "{central}: session {id}: cannot reach sshd on 127.0.0.1 port {}: {e}",
                 args.sshd_port
             );
-            let _ = channel::refuse(&mut stream, &hello, reason).await;
+            let _ = channel::refuse(&mut stream, &hello, channel::REFUSED, reason).await;
             let _ = stream.shutdown().await;
             count.fetch_sub(1, Ordering::SeqCst);
             return;
         }
     };
-    // A client that sends its probe a byte at a time must not hold a
-    // session for ever.
-    let left = HANDSHAKE_TIMEOUT.saturating_sub(started.elapsed());
-    let accepted = tokio::time::timeout(left, channel::accept(&mut stream, &hello)).await;
-    if let Err(e) = accepted.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
+    let deadline = (started + HANDSHAKE_TIMEOUT).into();
+    if let Err(e) = channel::accept_until(&mut stream, &hello, deadline).await {
         info!("{central}: session {id}: channel handshake failed: {e}");
         count.fetch_sub(1, Ordering::SeqCst);
         return;

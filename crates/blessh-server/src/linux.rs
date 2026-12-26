@@ -1391,7 +1391,7 @@ async fn accept_loop(
 /// Refuses a session on an L2CAP channel in the handshake reply, then
 /// closes the channel.
 async fn refuse(mut stream: Stream, hello: &channel::Header, reason: &str) {
-    let _ = channel::refuse(&mut stream, hello, reason).await;
+    let _ = channel::refuse(&mut stream, hello, channel::REFUSED, reason).await;
     let _ = stream.shutdown().await;
 }
 
@@ -1407,19 +1407,11 @@ async fn run_l2cap_session(
 ) {
     let addr = peer.addr;
     let opened = Instant::now();
-    let hello = match tokio::time::timeout(
-        Duration::from_secs(args.hello_timeout),
-        channel::read_hello(&mut stream),
-    )
-    .await
-    {
-        Ok(Ok(h)) => h,
-        Ok(Err(e)) => {
+    let limit = Duration::from_secs(args.hello_timeout);
+    let hello = match channel::read_hello_within(&mut stream, limit).await {
+        Ok(h) => h,
+        Err(e) => {
             info!("{addr}: dropping an L2CAP channel without a blessh hello: {e}");
-            return;
-        }
-        Err(_) => {
-            info!("{addr}: dropping an L2CAP channel: no hello in time");
             return;
         }
     };
@@ -1469,19 +1461,10 @@ async fn run_l2cap_session(
             return;
         }
     };
-    // A client that sends its probe a byte at a time must not hold a
-    // session for ever.
     let deadline = opened + Duration::from_secs(args.channel_handshake_timeout);
-    match tokio::time::timeout_at(deadline, channel::accept(&mut stream, &hello)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            info!("{addr}: session {id}: channel handshake failed: {e}");
-            return;
-        }
-        Err(_) => {
-            info!("{addr}: session {id}: channel handshake not finished in time");
-            return;
-        }
+    if let Err(e) = channel::accept_until(&mut stream, &hello, deadline).await {
+        info!("{addr}: session {id}: channel handshake failed: {e}");
+        return;
     }
     info!("{addr}: session {id}: SSH session started");
     let stopping = async {

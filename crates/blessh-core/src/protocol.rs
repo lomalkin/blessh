@@ -288,11 +288,19 @@ fn close_text(_m: &[u8]) -> String {
     String::new()
 }
 
-/// Makes text that came from the peer (CLOSE messages) safe to log: control
-/// characters are escaped, so it cannot start new journal entries or set
-/// their priority, and the length is bounded.
+/// Makes text that came from the peer (names, reasons, CLOSE messages) safe
+/// to show and to log: control characters are escaped, so it cannot steer a
+/// terminal, start new journal entries or set their priority, and the
+/// length is bounded.
 pub fn printable(s: &str) -> String {
-    let mut out: String = s.chars().take(200).flat_map(char::escape_debug).collect();
+    let mut out = String::new();
+    for c in s.chars().take(200) {
+        match c {
+            // Quotes are harmless and usual in text for people.
+            '\'' | '"' => out.push(c),
+            _ => out.extend(c.escape_debug()),
+        }
+    }
     if s.chars().count() > 200 {
         out.push_str("...");
     }
@@ -306,6 +314,7 @@ mod printable_tests {
     #[test]
     fn escapes_control_characters() {
         assert_eq!(printable("ok"), "ok");
+        assert_eq!(printable("it isn't \"on\""), "it isn't \"on\"");
         assert_eq!(printable("a\n<3>fake entry"), "a\\n<3>fake entry");
         assert_eq!(printable("\u{1b}[2J"), "\\u{1b}[2J");
         assert_eq!(printable(&"x".repeat(300)).len(), 203);
@@ -402,16 +411,19 @@ pub fn info_dle(info: &str) -> bool {
 pub const MIN_MTU: u16 = 23;
 
 /// A receive MTU of at most this many bytes is a small one: SDUs of this
-/// size were seen to pass where large ones stall. It is what a client asks
-/// for in its second round when INFO has no `s2c_sdu`, what makes a channel
-/// of `psm_mtu` one for a sender that stalls, and what gives an attempt
-/// the short probe.
+/// size were seen to pass where large ones stall. It is the reduced receive
+/// MTU of the clients here, what makes a channel of `psm_mtu` one for a
+/// sender that stalls, and what gives an attempt the short probe.
 pub const SMALL_MTU: u16 = 64;
 
-/// A client uses at most this many of the server's channels: INFO comes
-/// from a device that is not authenticated, and every channel costs
-/// attempts.
+/// How many of the server's channels a client uses: as many as every client
+/// has to try if needed. It may use more, but INFO comes from a device that
+/// is not authenticated, and every channel costs attempts.
 pub const MAX_CHANNELS: usize = 4;
+
+/// The PSMs of LE channels that are assigned at run time; the lower ones
+/// belong to registered protocols.
+pub const DYNAMIC_PSMS: std::ops::RangeInclusive<u16> = 0x80..=0xFF;
 
 /// The `s2c_sdu` of INFO: the largest SDU a client whose controller has no
 /// LE Data Length Extension should ask this server for. None when INFO
@@ -426,7 +438,8 @@ pub fn info_s2c_sdu(info: &str) -> Option<u16> {
 /// each with the server's receive MTU on it when `psm_mtu` tells; empty if
 /// it offers none or names no handshake version in `chan`. A `psm_mtu`
 /// whose length differs from that of `psm`, or with an element that is no
-/// receive MTU, is ignored. At most the first `MAX_CHANNELS` channels.
+/// receive MTU, is ignored. Elements of `psm` that are no dynamic PSM, or
+/// that repeat one, are skipped; of the others the first `MAX_CHANNELS`.
 pub fn info_channels(info: &str) -> Vec<(u16, Option<u16>)> {
     if info_value(info, "chan")
         .and_then(number)
@@ -445,12 +458,16 @@ pub fn info_channels(info: &str) -> Vec<(u16, Option<u16>)> {
                 .collect()
         })
         .filter(|m: &Vec<u16>| m.len() == psms.len());
-    psms.iter()
-        .enumerate()
-        .filter_map(|(i, p)| Some((number(p)?, mtus.as_ref().map(|m| m[i]))))
-        .filter(|(p, _)| *p > 0)
-        .take(MAX_CHANNELS)
-        .collect()
+    let mut channels: Vec<(u16, Option<u16>)> = Vec::new();
+    for (i, p) in psms.iter().enumerate() {
+        let Some(psm) = number(p).filter(|p| DYNAMIC_PSMS.contains(p)) else {
+            continue;
+        };
+        if channels.len() < MAX_CHANNELS && channels.iter().all(|(p, _)| *p != psm) {
+            channels.push((psm, mtus.as_ref().map(|m| m[i])));
+        }
+    }
+    channels
 }
 
 /// The server's L2CAP channels from an INFO value, in the order of `psm`;
@@ -495,60 +512,72 @@ impl std::fmt::Display for Attempt {
     }
 }
 
+/// The receive MTUs a client that can choose asks for, largest first: its
+/// usual one and `SMALL_MTU`, or its usual one alone if that is small.
+fn own_mtus(usual: u16) -> Vec<u16> {
+    if usual > SMALL_MTU {
+        vec![usual, SMALL_MTU]
+    } else {
+        vec![usual]
+    }
+}
+
 /// The attempts of a client in the order to make them, and whether INFO
 /// and the client's controller moved one to the front (docs/protocol.md,
 /// "Choosing the channel").
 ///
-/// By default every channel of INFO with the client's usual receive MTU,
-/// then, for a client that chooses its receive MTU, every channel with the
-/// reduced one: the `s2c_sdu` of INFO, or `SMALL_MTU`, if that is below the
-/// usual one. The first attempt has the channel of the second rule and the
-/// receive MTU of the first:
+/// Every channel of INFO with one receive MTU, then every channel with the
+/// next. Two things change the order, each on its own:
 ///
-/// * the reduced receive MTU when INFO has `s2c_sdu` and the client's
-///   controller is known to have no LE Data Length Extension;
-/// * the first channel whose `psm_mtu` is small when the client's own
-///   stack stalls and INFO says `dle=0`.
+/// * the receive MTU to start with, when INFO has `s2c_sdu=N` and the
+///   client's controller is known to have no LE Data Length Extension: the
+///   largest of the client's own that is at most N, or N if none is;
+/// * the channel to start with, when the client's own stack stalls and INFO
+///   says `dle=0`: the first one whose `psm_mtu` is small.
 pub fn attempts(info: &str, client: &Client) -> (Vec<Attempt>, bool) {
-    let channels = info_channels(info);
-    let hint = info_s2c_sdu(info);
-    let reduced = hint.unwrap_or(SMALL_MTU);
-    let attempt = |(psm, theirs): &(u16, Option<u16>), ours: Option<u16>| Attempt {
-        psm: *psm,
-        receive_mtu: ours,
-        small: [ours, *theirs]
-            .into_iter()
-            .flatten()
-            .filter(|m| *m <= SMALL_MTU)
-            .min(),
-    };
-    let mut list: Vec<Attempt> = channels
-        .iter()
-        .map(|c| attempt(c, client.receive_mtu))
-        .collect();
-    let second = client.receive_mtu.filter(|usual| *usual > reduced);
-    if second.is_some() {
-        list.extend(channels.iter().map(|c| attempt(c, Some(reduced))));
-    }
-    let channel = if client.stalls && !info_dle(info) {
-        channels
+    let mut channels = info_channels(info);
+    let mut hinted = false;
+    if client.stalls && !info_dle(info) {
+        let small = channels
             .iter()
-            .position(|(_, mtu)| mtu.is_some_and(|m| m <= SMALL_MTU))
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let round = if hint.is_some() && client.dle == Some(false) && second.is_some() {
-        channels.len()
-    } else {
-        0
-    };
-    let first = round + channel;
-    let hinted = first > 0 && first < list.len();
-    if hinted {
-        let a = list.remove(first);
-        list.insert(0, a);
+            .position(|(_, mtu)| mtu.is_some_and(|m| m <= SMALL_MTU));
+        if let Some(i) = small.filter(|i| *i > 0) {
+            let first = channels.remove(i);
+            channels.insert(0, first);
+            hinted = true;
+        }
     }
+    let mut mtus: Vec<Option<u16>> = match client.receive_mtu {
+        Some(usual) => own_mtus(usual).into_iter().map(Some).collect(),
+        None => vec![None],
+    };
+    if let (Some(usual), Some(false), Some(n)) =
+        (client.receive_mtu, client.dle, info_s2c_sdu(info))
+    {
+        let first = own_mtus(usual).into_iter().find(|m| *m <= n).unwrap_or(n);
+        if first != usual {
+            mtus.retain(|m| *m != Some(first));
+            mtus.insert(0, Some(first));
+            hinted = !channels.is_empty();
+        }
+    }
+    let list = mtus
+        .iter()
+        .flat_map(|ours| {
+            channels
+                .iter()
+                .map(move |(psm, theirs)| (*psm, *theirs, *ours))
+        })
+        .map(|(psm, theirs, ours)| Attempt {
+            psm,
+            receive_mtu: ours,
+            small: [ours, theirs]
+                .into_iter()
+                .flatten()
+                .filter(|m| *m <= SMALL_MTU)
+                .min(),
+        })
+        .collect();
     (list, hinted)
 }
 
@@ -561,11 +590,24 @@ pub fn no_transport(info: &str, all_stalled: bool, no_gatt: &str, client: &Clien
     }
     let mut msg = format!("every channel stalled, and {no_gatt}");
     if let Some(n) = info_s2c_sdu(info) {
-        msg.push_str(&format!(
+        msg.push_str(
             "; the server says that its Bluetooth stack may stall towards a controller \
-             without LE Data Length Extension unless it is asked for SDUs of at most {n} \
-             bytes (s2c_sdu={n})"
-        ));
+             without LE Data Length Extension",
+        );
+        let asked = attempts(info, client)
+            .0
+            .iter()
+            .filter_map(|a| a.receive_mtu)
+            .filter(|m| *m <= n)
+            .max();
+        match asked {
+            Some(m) => msg.push_str(&format!(
+                " (s2c_sdu={n}), and asking it for SDUs of at most {m} bytes did not help"
+            )),
+            None => msg.push_str(&format!(
+                " unless it is asked for SDUs of at most {n} bytes (s2c_sdu={n})"
+            )),
+        }
     }
     if client.stalls && !info_dle(info) {
         msg.push_str(
@@ -575,6 +617,11 @@ pub fn no_transport(info: &str, all_stalled: bool, no_gatt: &str, client: &Clien
     }
     msg
 }
+
+/// What a client says when INFO offers it neither a channel it can use nor
+/// the GATT stream.
+pub const NOTHING_OFFERED: &str =
+    "the server offers no L2CAP channel that this client can use, and has no GATT stream";
 
 /// The part of an attribute value a read at `offset` returns (ATT Read Blob
 /// continues a value longer than the MTU); `None` if the offset is past the
@@ -707,7 +754,44 @@ mod info_tests {
             info_channels("proto=1;psm=0,133;chan=1;psm_mtu=1024,64"),
             vec![(133, Some(64))]
         );
+        // Only dynamic PSMs, each once, the first four of them.
+        assert_eq!(
+            info_channels("proto=1;psm=1,127,128,255,256,65535,65536,128;chan=1"),
+            vec![(128, None), (255, None)]
+        );
+        assert_eq!(
+            info_channels(
+                "proto=1;psm=128,128,129,x,130,131,132;chan=1;psm_mtu=64,65,66,67,68,69,70"
+            ),
+            vec![
+                (128, Some(64)),
+                (129, Some(66)),
+                (130, Some(68)),
+                (131, Some(69))
+            ]
+        );
         assert_eq!(info_channels("proto=1;psm=128;psm_mtu=64"), Vec::new());
+    }
+
+    /// The lists of docs/protocol.md, "Reading INFO", read from the
+    /// document itself.
+    #[test]
+    fn lists_match_the_protocol_test_vectors() {
+        let doc = include_str!("../../../docs/protocol.md");
+        let mut checked = 0;
+        for line in doc.lines().filter(|l| l.starts_with("psm=")) {
+            let (info, expected) = line.split_once(" : ").expect("a vector");
+            let list: Vec<String> = info_channels(info.trim())
+                .iter()
+                .map(|(psm, mtu)| match mtu {
+                    Some(m) => format!("{psm}/{m}"),
+                    None => psm.to_string(),
+                })
+                .collect();
+            assert_eq!(list.join(" "), expected.trim(), "{info}");
+            checked += 1;
+        }
+        assert_eq!(checked, 6, "test vectors read from the document");
     }
 
     const USUAL: u16 = 1024;
@@ -782,7 +866,7 @@ mod info_tests {
     }
 
     #[test]
-    fn a_usual_receive_mtu_that_is_small_enough_has_no_second_round() {
+    fn a_client_whose_usual_receive_mtu_is_small_has_no_other_of_its_own() {
         let mac = "proto=1;name=mac;psm=192;chan=1;gatt=0;s2c_sdu=64";
         let with = |mtu| Client {
             receive_mtu: Some(mtu),
@@ -798,15 +882,8 @@ mod info_tests {
         assert_eq!(list(&with(64)), vec![(192, Some(64))]);
         assert_eq!(list(&with(48)), vec![(192, Some(48))]);
         assert!(!attempts(mac, &with(64)).1);
+        assert_eq!(list(&with(60)), vec![(192, Some(60))]);
         // The server asks for less than the user did.
-        assert_eq!(
-            list(&Client {
-                receive_mtu: Some(60),
-                ..client('N')
-            })
-            .len(),
-            1
-        );
         let smaller = "proto=1;psm=192;chan=1;s2c_sdu=48";
         assert_eq!(
             attempts(smaller, &with(60))
@@ -840,42 +917,89 @@ mod info_tests {
             vec![None, Some(64)]
         );
         assert_eq!(small("proto=1;psm=128,129;chan=1", 'P'), vec![None, None]);
-        // A hinted receive MTU above the small one does not shorten the
-        // probe; a small channel still does.
+        // A small channel shortens the probe also with the usual receive
+        // MTU.
         assert_eq!(
-            small("proto=1;psm=192;chan=1;s2c_sdu=200", 'N'),
-            vec![None, None]
-        );
-        assert_eq!(
-            small("proto=1;psm=192;chan=1;s2c_sdu=200;psm_mtu=64", 'N'),
+            small("proto=1;psm=192;chan=1;psm_mtu=64", 'N'),
             vec![Some(64), Some(64)]
         );
         assert_eq!(
             small("proto=1;psm=192;chan=1;s2c_sdu=48", 'N'),
-            vec![Some(48), None]
+            vec![Some(48), None, Some(64)]
         );
     }
 
     #[test]
-    fn a_hinted_receive_mtu_is_the_smaller_of_the_hint_and_the_usual_one() {
+    fn a_hint_is_an_upper_bound_for_the_clients_own_receive_mtus() {
         let n = client('N');
-        assert_eq!(
-            order("proto=1;psm=192;chan=1;s2c_sdu=200", 'N'),
-            "192/200 192/1024"
-        );
-        assert!(attempts("proto=1;psm=192;chan=1;s2c_sdu=200", &n).1);
-        // Not below the usual one: the usual one only, and no hint to name.
-        for hint in [1024, 2048, 65535] {
+        // The largest of 1024 and 64 that is at most N, or N itself.
+        for (hint, expected) in [
+            (23, "192/23 192/1024 192/64"),
+            (63, "192/63 192/1024 192/64"),
+            (64, "192/64 192/1024"),
+            (200, "192/64 192/1024"),
+            (1023, "192/64 192/1024"),
+        ] {
             let info = format!("proto=1;psm=192;chan=1;s2c_sdu={hint}");
-            assert_eq!(order(&info, 'N'), "192/1024", "{hint}");
+            assert_eq!(order(&info, 'N'), expected, "{hint}");
+            assert!(attempts(&info, &n).1, "{hint}");
+        }
+        // Not below the usual one: nothing changes, and there is no hint to
+        // name. Below the smallest MTU of a channel: no hint at all.
+        for hint in [1024, 2048, 65535, 22] {
+            let info = format!("proto=1;psm=192;chan=1;s2c_sdu={hint}");
+            assert_eq!(order(&info, 'N'), "192/1024 192/64", "{hint}");
             assert!(!attempts(&info, &n).1, "{hint}");
         }
-        // Below the smallest MTU of a channel: no hint at all.
-        assert_eq!(
-            order("proto=1;psm=192;chan=1;s2c_sdu=22", 'N'),
-            "192/1024 192/64"
-        );
-        assert!(!attempts("proto=1;psm=192;chan=1;s2c_sdu=22", &n).1);
+    }
+
+    /// Whatever INFO says, a client that can choose has an attempt with a
+    /// small receive MTU on every channel it uses.
+    #[test]
+    fn no_info_takes_the_small_attempts_away() {
+        let mut x: u32 = 0x9e37_79b9;
+        let mut next = move |n: u32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x % n) as usize
+        };
+        const PIECES: [&str; 30] = [
+            "psm", "chan", "psm_mtu", "s2c_sdu", "dle", "busy", "gatt", "name", "x_a", "=", "=",
+            "=", "=", ";", ";", ";", ",", ",", "128", "129", "130", "255", "1024", "64", "23", "0",
+            "1", "99999", "\u{fffd}", "\n",
+        ];
+        let mut with_channels = 0;
+        for round in 0..20_000 {
+            let mut i = String::new();
+            // Every other round has channels to choose from.
+            if round % 2 == 0 {
+                i.push_str("psm=128,129,130;chan=1;");
+            }
+            for _ in 0..next(24) {
+                i.push_str(PIECES[next(PIECES.len() as u32)]);
+            }
+            let channels = info_channels(&i);
+            with_channels += usize::from(!channels.is_empty());
+            assert!(channels.len() <= super::MAX_CHANNELS, "{i:?}");
+            for kind in "NEUSPB".chars() {
+                let c = client(kind);
+                let list = attempts(&i, &c).0;
+                for (psm, _) in &channels {
+                    let mine = || list.iter().filter(|a| a.psm == *psm);
+                    assert!(mine().count() <= 3, "{i:?}");
+                    assert!(mine().any(|a| a.receive_mtu == c.receive_mtu), "{i:?}");
+                    assert!(
+                        c.receive_mtu.is_none()
+                            || mine().any(|a| a.receive_mtu.is_some_and(|m| m <= 64)),
+                        "{i:?}"
+                    );
+                }
+                let _ = no_transport(&i, true, "no GATT", &c);
+            }
+            let _ = (info_busy(&i), info_dle(&i), super::info_gatt(&i));
+        }
+        assert!(with_channels > 9000, "{with_channels}");
     }
 
     #[test]
@@ -898,8 +1022,21 @@ mod info_tests {
         );
         assert!(
             hinted.starts_with("every channel stalled, and the server has no GATT stream; ")
-                && hinted.ends_with("(s2c_sdu=64)"),
+                && hinted.ends_with(
+                    "(s2c_sdu=64), and asking it for SDUs of at most 64 bytes did not help"
+                ),
             "{hinted}"
+        );
+        // A client that cannot choose its receive MTU could not ask.
+        let phone = no_transport(
+            "proto=1;psm=192;chan=1;gatt=0;s2c_sdu=64",
+            true,
+            no_gatt,
+            &client('P'),
+        );
+        assert!(
+            phone.ends_with("unless it is asked for SDUs of at most 64 bytes (s2c_sdu=64)"),
+            "{phone}"
         );
         // The hint explains stalls only.
         assert!(!no_transport(
