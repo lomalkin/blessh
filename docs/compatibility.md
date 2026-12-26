@@ -24,7 +24,8 @@ under this name; what came before is not counted.
 * **L2CAP channels:** dynamic PSMs listed by INFO `psm` in the default
   order of the attempts, the first also in the PSM characteristic;
   security level low; the channel handshake (magic `BLSH`, version,
-  status, probe echo, options) in a version from 1 to INFO `chan`, then
+  status read by its range, probe echo, options) in a version from 1 to
+  INFO `chan`, then
   raw SSH; one session per channel.
 * **GATT stream (BleStream v1):** header (type u8, sequence u16 LE), the
   four frame types and their payloads, sequence numbering of every frame,
@@ -58,10 +59,11 @@ under this name; what came before is not counted.
 * **Characteristics** may be added; existing UUIDs and properties stay.
 * **Channel handshake:** options may be added (receivers ignore unknown
   types) and refusal reasons may change (clients show them, never parse
-  them). A reply status may be added: a client that does not know it
-  takes the attempt for failed and makes its next one, and never takes
-  it for a refusal, which only status 1 is. A new handshake version is negotiated: `chan` names the highest
-  version the server speaks, a client that speaks any version from 1 to
+  them). Reply statuses may be added within the ranges of
+  protocol.md; the ranges, and what a client does with a status of each,
+  stay, so a client acts on a status it does not know by its range. A
+  new handshake version is negotiated: `chan` names the highest version
+  the server speaks, a client that speaks any version from 1 to
   that one sends the highest both speak, and a server keeps answering
   every version from 1 to its `chan`. Every version starts its hello and
   its reply with `BLSH` and the version byte. Flags stay 0 until a

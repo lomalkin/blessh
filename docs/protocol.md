@@ -51,8 +51,10 @@ A server:
   that uses the host's SSH configuration and host keys, and MUST end that
   session when the channel or the link goes away
   ([Lifetime](#lifetime)).
-* MUST answer a channel whose hello it has read and that it cannot serve
-  with a refusal reply, not by closing it silently.
+* MUST answer a channel whose hello it has read, header and options, and
+  whose session it does not run with a reply that says so, not by closing
+  it silently; a channel whose handshake does not complete it closes
+  without a reply ([Channel handshake](#channel-handshake)).
 
 A client:
 
@@ -65,9 +67,12 @@ A client:
   [Choosing the channel](#choosing-the-channel) (by default the listed
   order), run the handshake, and go on to the next attempt when one stalls
   or fails ([Channel handshake](#channel-handshake)). It MUST fall back to
-  the GATT stream after the channels, unless INFO has `gatt=0`. A refusal
-  (status 1) ends the whole connection attempt, the GATT stream included;
-  a status the client does not know is a failed attempt, not a refusal.
+  the GATT stream after the channels, unless INFO has `gatt=0`.
+* MUST act on the range a reply's status is in, whether it knows the
+  status or not ([Channel handshake](#channel-handshake)): a refusal (1 to 63)
+  and "not now" (128 to 191) end the whole connection attempt, the GATT
+  stream included; any other status but 0 is a failed attempt, after
+  which the next one follows.
 * SHOULD start with the attempt that INFO and its own controller point
   to, and SHOULD NOT carry over from an earlier link which attempt
   worked ([Choosing the channel](#choosing-the-channel)).
@@ -80,8 +85,8 @@ A client:
 * MUST pass the SSH bytes unchanged and leave authentication to SSH; it
   SHOULD pin the server's host key per server name, since BLE names and
   addresses are not authenticated.
-* MUST show refusal reasons and CLOSE messages to the user and MUST NOT
-  act on their text.
+* MUST show the reasons of replies and CLOSE messages to the user and
+  MUST NOT act on their text.
 
 Both sides MUST ignore unknown flags, options, keys and trailing bytes
 where this document says so; that is how the protocol grows
@@ -277,18 +282,12 @@ option = type:u8 len:u8 value
   version a hello and a reply start with `BLSH` and the version byte;
   what follows them belongs to the version.
 - `flags`: none defined; senders set 0, receivers ignore them.
-- `status`: 0 accepted, 1 refused. A refused reply has `probe_len` 0 and
-  SHOULD have a reason option; the server then closes the channel.
-  Reasons are text for people, for example `busy (N sessions)` when the
-  server's session limit is reached, or `session unavailable` when it
-  cannot start the SSH server; clients show them and never parse them.
-  Version 1 defines no other status. A client that gets one takes the
-  attempt for failed, whatever else the reply has, and goes on to its
-  next attempt: a client older than the server cannot know what a newer
-  status means, so it MUST NOT read it as a refusal.
+- `status`: 0 when the server runs the session. Every other status says
+  that it does not, and its range says what the client does then: the
+  table of statuses below.
 - `options`: at most 1024 bytes. Defined: type 1, the reason (UTF-8),
-  in replies. Receivers ignore types they do not know, so later versions
-  can add options without breaking older peers.
+  in replies of any status but 0. Receivers ignore types they do not
+  know, so later versions can add options without breaking older peers.
 - `probe`: `probe_len` bytes (at most 8192) of any content; clients send
   2048, about the size of an SSH key exchange init, the first large message
   of a session. The server sends its reply as soon as it has read the
@@ -307,6 +306,36 @@ the smaller one if both are at most 64 bytes; the clients in this
 repository do. A receive MTU above 64 bytes does not shorten the probe,
 also when it is the N of `s2c_sdu`.
 
+The statuses of a reply. A client acts on the range a status is in and
+need not know the status itself:
+
+| Status | What the client does | Named now |
+|---|---|---|
+| 0 | has its session: the echo follows, then SSH | 0: accepted |
+| 1 to 63 | a final refusal: it ends the whole connection attempt, on every channel and on the GATT stream, and shows the reason | 1: refused, the general refusal |
+| 64 to 127 | this attempt only: the client goes on to its next attempt | 64: not on this channel |
+| 128 to 191 | not now: the client ends the whole connection attempt and shows the reason; trying again later may work | 128: busy |
+| 192 to 255 | reserved; the client takes the attempt for failed and goes on to its next attempt | none |
+
+A reply with another status than 0 has `probe_len` 0 and no echo; the
+server closes the channel after it. Such a reply SHOULD have a reason
+option, whatever its status. Reasons are text for people, for example
+`busy (N sessions)` when the server's session limit is reached, or
+`session unavailable` when it cannot start the SSH server; clients show
+them, or that none was given, and never parse them.
+
+A server that adds a status takes it from the range that says what a
+client is to do with it, and sends none from the reserved range. A
+client that gets a reserved status takes the attempt for failed,
+whatever else the reply has, and goes on to its next attempt: a client
+older than the server cannot know what a newer status means, so it MUST
+NOT read it as a refusal.
+
+Platform notes: the servers in this repository send the statuses 0 and 1
+only, and their `busy (N sessions)` comes with status 1. Status 128 is
+there so that a later server can say "busy" in a way that a program can
+tell from a refusal.
+
 The client checks the reply and the echo. What ends an attempt, and what
 the client does then:
 
@@ -317,8 +346,9 @@ the client does then:
 | The handshake as a whole takes more than 30 seconds | closes the channel and makes its next attempt |
 | The reply does not start with `BLSH`, has version 0 or a higher version than the hello, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
 | The echo differs from the probe, or the channel closes before the echo is complete | closes the channel and makes its next attempt |
-| The reply has status 1 | shows the reason, or that none was given, and ends the whole connection attempt: no further attempt, on a channel or on the GATT stream. The server's limit applies to every transport |
-| The reply has another status than 0 and 1 | closes the channel and makes its next attempt: a status it does not know is a failed attempt, not a refusal |
+| The reply has a status from 1 to 63, a refusal | shows the reason, or that none was given, and ends the whole connection attempt: no further attempt, on a channel or on the GATT stream. The server's limit applies to every transport |
+| The reply has a status from 128 to 191, "not now" | shows the reason, or that none was given, in a way that tells it from a refusal, and ends the whole connection attempt in the same way |
+| The reply has a status from 64 to 127 or from 192 to 255 | closes the channel and makes its next attempt |
 | No attempt is left | uses the GATT stream where the platform has one and INFO does not say `gatt=0`; otherwise there is [no transport](#pairs-without-a-common-transport) |
 
 The stall timeout runs from the moment the channel is open and starts
@@ -328,14 +358,24 @@ INFO comes from a device that is not authenticated, and a client bounds
 what it does on its word in one more way: it MAY use only the first four
 channels of `psm`, as the clients in this repository do.
 
-The server closes without a reply a channel that sends something else
-than a hello: one that does not start with `BLSH`, has version 0, has
-options that are longer than 1024 bytes or cut off, or asks for a probe
-of more than 8192 bytes. It closes a channel whose hello, header and
-options, is not complete 10 seconds after the channel opened, and one
-whose probe has not all arrived after 30 seconds. A channel counts
-against the session limit from its hello on, so while its probe is under
-way it does; before its hello it does not.
+Whether the server answers a channel that it does not serve depends on
+how far the handshake came:
+
+* Once it has read a whole and valid hello, header and options, and
+  decides not to run the session, the server MUST answer with a reply of
+  another status than 0 and then close the channel: the client learns
+  that the channel works, what to do next, and why.
+* A channel whose handshake does not complete is closed without a
+  reply. That is a channel that sends something else than a hello: one
+  that does not start with `BLSH`, has version 0, has options that are
+  longer than 1024 bytes or cut off, or asks for a probe of more than
+  8192 bytes. It is also a channel whose hello, header and options, is
+  not complete 10 seconds after the channel opened. A channel whose
+  probe has not all arrived 30 seconds after it opened has had its
+  reply, status 0, and is closed without another word.
+
+A channel counts against the session limit from its hello on, so while
+its probe is under way it does; before its hello it does not.
 
 The handshake shows that the channel carries data both ways before SSH
 starts; without it, a stalled channel looks like a hung login. The probe
@@ -361,6 +401,9 @@ hello, probe "abcd"         : 42 4c 53 48 01 00 04 00 00 00 61 62 63 64
 reply, accepted             : 42 4c 53 48 01 00 04 00 00 00   (then the echo 61 62 63 64)
 reply, refused "busy"       : 42 4c 53 48 01 01 00 00 06 00 01 04 62 75 73 79
 reply, refused, no reason   : 42 4c 53 48 01 01 00 00 00 00
+reply, status 64 "no"       : 42 4c 53 48 01 40 00 00 04 00 01 02 6e 6f
+reply, status 128 "busy"    : 42 4c 53 48 01 80 00 00 06 00 01 04 62 75 73 79
+reply, status 192, no reason: 42 4c 53 48 01 c0 00 00 00 00
 hello with an option of the unknown type 200, value "x"
                             : 42 4c 53 48 01 00 04 00 03 00 c8 01 78 61 62 63 64
 reply, accepted, same option: 42 4c 53 48 01 00 04 00 03 00 c8 01 78   (then the echo)
@@ -369,7 +412,11 @@ reply of a version 1 server : 42 4c 53 48 01 00 04 00 00 00   (then the echo)
 ```
 
 The last pair shows the server's rule only: a client that follows `chan`
-does not send version 2 to a server that says `chan=1`.
+does not send version 2 to a server that says `chan=1`. After the
+replies with the statuses 64 and 192 a client makes its next attempt;
+after the one with 128 it ends the connection attempt, as after a
+refusal. The ends of the ranges are the statuses 1, 63, 64, 127, 128,
+191, 192 and 255.
 
 ### Choosing the channel
 

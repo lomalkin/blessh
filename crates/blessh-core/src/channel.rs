@@ -33,10 +33,42 @@ pub const HEADER_LEN: usize = 10;
 pub const ACCEPTED: u8 = 0;
 /// Reply status: the server refuses the session; the reason option says why.
 pub const REFUSED: u8 = 1;
-// Any other status is one of a later revision. A client cannot know what
-// it means, so it is no refusal: the attempt failed, the next one follows.
+/// Reply status: the server does not run the session on this channel.
+pub const NOT_ON_THIS_CHANNEL: u8 = 64;
+/// Reply status: the server cannot take the session now.
+pub const BUSY: u8 = 128;
 
-/// Option in a reply: UTF-8 text saying why the session is refused.
+/// What a client does with a reply status. It acts on the range the status
+/// is in, so it need not know the status itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusClass {
+    /// 0: the session is accepted.
+    Accepted,
+    /// 1 to 63: a final refusal, which ends the whole connection attempt.
+    Refused,
+    /// 64 to 127: this attempt only; the client goes on to its next one.
+    ThisAttempt,
+    /// 128 to 191: not now; the connection attempt ends, a later one may
+    /// work.
+    NotNow,
+    /// 192 to 255: reserved. A client older than the server cannot know
+    /// what such a status means: the attempt failed, the next one follows.
+    Reserved,
+}
+
+impl StatusClass {
+    pub const fn of(status: u8) -> Self {
+        match status {
+            0 => Self::Accepted,
+            1..=63 => Self::Refused,
+            64..=127 => Self::ThisAttempt,
+            128..=191 => Self::NotNow,
+            192..=255 => Self::Reserved,
+        }
+    }
+}
+
+/// Option in a reply of any status but accepted: UTF-8 text saying why.
 pub const OPT_REASON: u8 = 1;
 
 /// Options: type and value, each value at most 255 bytes. Receivers ignore
@@ -133,8 +165,19 @@ pub fn probe_bytes(len: usize) -> Vec<u8> {
 /// Why a client's handshake failed.
 #[derive(Debug)]
 pub enum ClientError {
-    /// The server refused the session; the channel works.
+    /// The server refused the session (status 1 to 63); the channel works.
+    /// Ends the whole connection attempt.
     Refused(String),
+    /// The server is not taking the session now (status 128 to 191). Ends
+    /// the whole connection attempt; a later one may work.
+    NotNow(String),
+    /// The server does not run the session on this attempt (status 64 to
+    /// 127), or answered with a reserved status (192 to 255). The next
+    /// attempt follows.
+    Declined {
+        status: u8,
+        reason: Option<String>,
+    },
     /// The echo stopped coming: the channel does not carry data reliably.
     Stalled {
         echoed: usize,
@@ -151,6 +194,20 @@ impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(r) => write!(f, "server refused the session: {r}"),
+            Self::NotNow(r) => write!(f, "server is not taking the session now: {r}"),
+            Self::Declined { status, reason } => {
+                match StatusClass::of(*status) {
+                    StatusClass::ThisAttempt => write!(
+                        f,
+                        "server does not take the session on this channel (status {status})"
+                    )?,
+                    _ => write!(f, "server answered with the unknown status {status}")?,
+                }
+                match reason {
+                    Some(r) => write!(f, ": {r}"),
+                    None => Ok(()),
+                }
+            }
             Self::Stalled { echoed, expected } => {
                 write!(
                     f,
@@ -167,6 +224,14 @@ impl std::fmt::Display for ClientError {
 }
 
 impl std::error::Error for ClientError {}
+
+impl ClientError {
+    /// Whether the server's answer ends the whole connection attempt: no
+    /// further attempt, on a channel or on the GATT stream.
+    pub fn ends_connection(&self) -> bool {
+        matches!(self, Self::Refused(_) | Self::NotNow(_))
+    }
+}
 
 /// What a successful handshake found out.
 #[derive(Debug, Clone, Copy)]
@@ -215,16 +280,24 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
                 reply.version
             )));
         }
-        if reply.code == REFUSED {
-            let reason = reply
-                .options
-                .iter()
-                .find(|(t, _)| *t == OPT_REASON)
-                .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
-                .unwrap_or_else(|| "no reason given".into());
-            return Err(ClientError::Refused(reason));
+        let reason = reply
+            .options
+            .iter()
+            .find(|(t, _)| *t == OPT_REASON)
+            .map(|(_, v)| String::from_utf8_lossy(v).into_owned());
+        let or_none = |r: Option<String>| r.unwrap_or_else(|| "no reason given".into());
+        match StatusClass::of(reply.code) {
+            StatusClass::Accepted => {}
+            StatusClass::Refused => return Err(ClientError::Refused(or_none(reason))),
+            StatusClass::NotNow => return Err(ClientError::NotNow(or_none(reason))),
+            StatusClass::ThisAttempt | StatusClass::Reserved => {
+                return Err(ClientError::Declined {
+                    status: reply.code,
+                    reason,
+                })
+            }
         }
-        if reply.code != ACCEPTED || reply.probe != probe {
+        if reply.probe != probe {
             return Err(ClientError::Protocol(format!(
                 "status {}, probe {} of {probe}",
                 reply.code, reply.probe
@@ -435,23 +508,103 @@ mod tests {
         assert_eq!(ok.unwrap().version, 1);
     }
 
-    /// A status this version does not define fails the attempt and is no
-    /// refusal, with or without a reason option.
+    /// The client's answer to a reply of `status`, with or without a reason.
+    async fn answer_to(status: u8, reason: Option<&str>) -> ClientError {
+        let (mut c, mut s) = tokio::io::duplex(4096);
+        let opts = match reason {
+            Some(r) => encode_options(&vec![(OPT_REASON, r.as_bytes().to_vec())]),
+            None => Vec::new(),
+        };
+        tokio::spawn(async move {
+            let _ = read_hello(&mut s).await.unwrap();
+            s.write_all(&header(1, status, 0, &opts)).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        client(&mut c, 4, Duration::from_secs(3), LONG)
+            .await
+            .unwrap_err()
+    }
+
+    #[test]
+    fn a_status_is_read_by_its_range() {
+        use StatusClass::*;
+        assert_eq!(StatusClass::of(0), Accepted);
+        for (first, last, class) in [
+            (1, 63, Refused),
+            (64, 127, ThisAttempt),
+            (128, 191, NotNow),
+            (192, 255, Reserved),
+        ] {
+            for status in first..=last {
+                assert_eq!(StatusClass::of(status), class, "status {status}");
+            }
+        }
+        assert_eq!(StatusClass::of(REFUSED), Refused);
+        assert_eq!(StatusClass::of(NOT_ON_THIS_CHANNEL), ThisAttempt);
+        assert_eq!(StatusClass::of(BUSY), NotNow);
+    }
+
+    /// Both ends of every range: what the client makes of the reply, and
+    /// whether the connection attempt ends with it.
     #[tokio::test]
-    async fn an_unknown_status_is_a_failed_attempt_not_a_refusal() {
-        for status in [2u8, 0x80, 0xff] {
-            let (mut c, mut s) = tokio::io::duplex(4096);
-            tokio::spawn(async move {
-                let _ = read_hello(&mut s).await.unwrap();
-                let opts = encode_options(&vec![(OPT_REASON, b"later".to_vec())]);
-                s.write_all(&header(1, status, 0, &opts)).await.unwrap();
-                std::future::pending::<()>().await;
-            });
-            match client(&mut c, 4, Duration::from_secs(3), LONG).await {
-                Err(ClientError::Protocol(e)) => assert!(e.contains("status"), "{e}"),
+    async fn the_client_acts_on_the_range_of_a_status() {
+        for status in [1u8, 63] {
+            let e = answer_to(status, Some("no")).await;
+            assert!(e.ends_connection(), "status {status}");
+            match e {
+                ClientError::Refused(r) => assert_eq!(r, "no"),
                 other => panic!("status {status}: {other:?}"),
             }
         }
+        for status in [64u8, 127, 192, 255] {
+            let e = answer_to(status, Some("elsewhere")).await;
+            assert!(!e.ends_connection(), "status {status}");
+            assert!(e.to_string().ends_with(": elsewhere"), "{e}");
+            match e {
+                ClientError::Declined { status: s, reason } => {
+                    assert_eq!((s, reason.as_deref()), (status, Some("elsewhere")))
+                }
+                other => panic!("status {status}: {other:?}"),
+            }
+        }
+        for status in [128u8, 191] {
+            let e = answer_to(status, Some("busy")).await;
+            assert!(e.ends_connection(), "status {status}");
+            assert_eq!(e.to_string(), "server is not taking the session now: busy");
+            assert!(matches!(e, ClientError::NotNow(_)), "status {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reason_is_optional_with_every_status() {
+        for status in [1u8, 63] {
+            match answer_to(status, None).await {
+                ClientError::Refused(r) => assert_eq!(r, "no reason given"),
+                other => panic!("status {status}: {other:?}"),
+            }
+        }
+        for status in [128u8, 191] {
+            match answer_to(status, None).await {
+                ClientError::NotNow(r) => assert_eq!(r, "no reason given"),
+                other => panic!("status {status}: {other:?}"),
+            }
+        }
+        for status in [64u8, 127, 192, 255] {
+            match answer_to(status, None).await {
+                ClientError::Declined { status: s, reason } => {
+                    assert_eq!((s, reason), (status, None))
+                }
+                other => panic!("status {status}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            answer_to(64, None).await.to_string(),
+            "server does not take the session on this channel (status 64)"
+        );
+        assert_eq!(
+            answer_to(192, None).await.to_string(),
+            "server answered with the unknown status 192"
+        );
     }
 
     #[tokio::test]
@@ -509,6 +662,17 @@ mod tests {
             header(1, REFUSED, 0, &[]),
             hex("42 4c 53 48 01 01 00 00 00 00")
         );
+        let opts = encode_options(&vec![(OPT_REASON, b"no".to_vec())]);
+        assert_eq!(
+            header(1, NOT_ON_THIS_CHANNEL, 0, &opts),
+            hex("42 4c 53 48 01 40 00 00 04 00 01 02 6e 6f")
+        );
+        let opts = encode_options(&vec![(OPT_REASON, b"busy".to_vec())]);
+        assert_eq!(
+            header(1, BUSY, 0, &opts),
+            hex("42 4c 53 48 01 80 00 00 06 00 01 04 62 75 73 79")
+        );
+        assert_eq!(header(1, 192, 0, &[]), hex("42 4c 53 48 01 c0 00 00 00 00"));
         // An option of a type that is not defined, in a hello and in a reply.
         let unknown = encode_options(&vec![(200, b"x".to_vec())]);
         let mut hello = header(1, 0, 4, &unknown);

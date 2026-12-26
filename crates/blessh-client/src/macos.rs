@@ -364,6 +364,7 @@ async fn open_channel(
                 return Ok((central, stream, psm));
             }
             Err(channel::ClientError::Refused(r)) => return Err(r.into()),
+            Err(e @ channel::ClientError::NotNow(_)) => return Err(e.to_string().into()),
             Err(e) => {
                 warn!("L2CAP channel on PSM {psm}: {e}; {next}");
                 all_stalled &= matches!(e, channel::ClientError::Stalled { .. });

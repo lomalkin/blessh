@@ -1053,7 +1053,8 @@ fn no_gatt_stream(info: &str, all_stalled: bool) -> Result<()> {
 /// `info` and this machine's controller give (docs/protocol.md, "Choosing
 /// the channel"): each of the server's channels with the client's receive
 /// MTU, then each with a reduced one, or the reduced one first for a pair
-/// that is known to stall. An error if the server refuses the session.
+/// that is known to stall. An error if the server refuses the session or is
+/// not taking it now.
 async fn open_channel(
     local: Address,
     hci: Option<u16>,
@@ -1124,6 +1125,7 @@ async fn open_channel(
                 return Ok(Opened::Channel(stream, line));
             }
             Err(channel::ClientError::Refused(r)) => return Err(r.into()),
+            Err(e @ channel::ClientError::NotNow(_)) => return Err(e.to_string().into()),
             Err(e) => {
                 warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}");
                 let stalled = matches!(e, channel::ClientError::Stalled { .. });
