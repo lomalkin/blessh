@@ -368,11 +368,6 @@ fn adapter_in_use(
     }
 }
 
-/// The number in an adapter's name, for the HCI socket.
-fn adapter_index(name: &str) -> Option<u16> {
-    name.strip_prefix("hci")?.parse().ok()
-}
-
 /// A line per adapter, the server's marked "in use"; whether that one is
 /// on. The rfkill state is left alone: a block is often deliberate.
 fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
@@ -484,7 +479,7 @@ const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 /// bluetoothd go on reporting an adapter as on after its controller has
 /// stopped answering. False when it did not answer.
 fn check_controller(adapter: &str) -> bool {
-    let Some(index) = adapter_index(adapter) else {
+    let Some(index) = blessh_ble::hci::index(adapter) else {
         return true;
     };
     match blessh_ble::hci::read_local_version(index, CONTROLLER_TIMEOUT) {
@@ -902,9 +897,6 @@ mod tests {
             Some("B0:82:E2:21:12:67")
         );
         assert!(!is_address("hci1") && !is_address("B0:82:E2:21:12"));
-        assert_eq!(adapter_index("hci0"), Some(0));
-        assert_eq!(adapter_index("hci12"), Some(12));
-        assert_eq!(adapter_index("usb0"), None);
     }
 
     #[test]
