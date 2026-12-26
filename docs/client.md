@@ -191,7 +191,9 @@ which one worked. When the channel is not the usual first one, the line
 says why: `l2cap, mtu 1251, receive mtu 64 (this controller has no Data
 Length Extension)` when the client asked the server for small packets
 from the start, `l2cap, mtu 64 (fallback: the first attempt stalled)`
-when it got there after a stall. Such a session is slow with bulk data.
+when it got there after a stall. On macOS it is `l2cap, psm 129 (the
+server's controller has no Data Length Extension)`. Such a session is slow
+with bulk data.
 When no channel works and there is no GATT stream to fall back to,
 `blessh` says so and names what the server's INFO tells about it (`every
 channel stalled, and the server has no GATT stream; …`): that pair has no
