@@ -16,8 +16,12 @@ use crate::protocol::printable;
 
 /// First bytes of a hello and of a reply.
 pub const MAGIC: [u8; 4] = *b"BLSH";
-/// Highest handshake version this implementation speaks.
+/// The version of the channel that is implemented here: this handshake,
+/// then the plain SSH connection.
 pub const VERSION: u8 = 1;
+/// Every version of the channel this implementation speaks, as client and
+/// as server.
+pub const VERSIONS: &[u8] = &[VERSION];
 /// Largest probe a server echoes.
 pub const MAX_PROBE: u16 = 8192;
 /// Probe size clients send: about an SSH key exchange init, the first
@@ -39,6 +43,8 @@ pub const REFUSED: u8 = 1;
 pub const NOT_ON_THIS_CHANNEL: u8 = 64;
 /// Reply status: the server cannot take the session now.
 pub const BUSY: u8 = 128;
+/// Reply status: the server does not speak the version of the hello.
+pub const NOT_THIS_VERSION: u8 = 129;
 
 /// What a client does with a reply status. It acts on the range the status
 /// is in, so it need not know the status itself.
@@ -124,6 +130,14 @@ pub struct Header {
     pub code: u8,
     pub probe: u16,
     pub options: Options,
+}
+
+impl Header {
+    /// Whether this implementation speaks the version of a hello. If not,
+    /// the server answers with `refuse_version`.
+    pub fn is_spoken(&self) -> bool {
+        VERSIONS.contains(&self.version)
+    }
 }
 
 async fn read_header<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Header> {
@@ -246,12 +260,13 @@ pub struct Accepted {
     pub elapsed: Duration,
 }
 
-/// Client side: sends the hello and the probe, reads the reply and the
-/// echo. `stall` is how long the echo may stop before the channel counts as
+/// Client side: sends the hello, in `version`, and the probe, reads the
+/// reply and the echo. `stall` is how long the echo may stop before the channel counts as
 /// stalled, `deadline` how long the whole handshake may take; it is
 /// extended where it would end the handshake before a stall is noticed.
 pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
+    version: u8,
     probe: u16,
     stall: Duration,
     deadline: Duration,
@@ -260,7 +275,7 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
     let deadline = deadline.max(stall + Duration::from_secs(1));
     let probe = probe.min(MAX_PROBE);
     let content = probe_bytes(probe as usize);
-    let mut hello = header(VERSION, 0, probe, &[]);
+    let mut hello = header(version, 0, probe, &[]);
     hello.extend_from_slice(&content);
     let (mut r, mut w) = tokio::io::split(stream);
 
@@ -281,9 +296,9 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
                 io::ErrorKind::InvalidData => ClientError::Protocol(e.to_string()),
                 _ => ClientError::Io(e),
             })?;
-        if reply.version > VERSION {
+        if reply.version != version {
             return Err(ClientError::Protocol(format!(
-                "server answered with version {}",
+                "server answered version {version} with version {}",
                 reply.version
             )));
         }
@@ -363,9 +378,11 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// Server side, first half: reads the client's hello (without the probe).
+/// One in a version that is not spoken here is valid too, whatever its
+/// probe: see `Header::is_spoken`.
 pub async fn read_hello<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Header> {
     let h = read_header(r).await?;
-    if h.probe > MAX_PROBE {
+    if h.is_spoken() && h.probe > MAX_PROBE {
         return Err(invalid("probe too long"));
     }
     Ok(h)
@@ -395,9 +412,20 @@ pub async fn refuse<W: AsyncWrite + Unpin>(
     reason: &str,
 ) -> io::Result<()> {
     let opts = encode_options(&vec![(OPT_REASON, reason.as_bytes().to_vec())]);
-    w.write_all(&header(hello.version.min(VERSION), status, 0, &opts))
+    w.write_all(&header(hello.version, status, 0, &opts))
         .await?;
     w.flush().await
+}
+
+/// Server side, second half: tells a client whose hello has a version that
+/// is not spoken here which ones are.
+pub async fn refuse_version<W: AsyncWrite + Unpin>(w: &mut W, hello: &Header) -> io::Result<()> {
+    let reason = format!(
+        "this server does not speak version {} of the L2CAP channel, only {}",
+        hello.version,
+        crate::versions::list(VERSIONS)
+    );
+    refuse(w, hello, NOT_THIS_VERSION, &reason).await
 }
 
 /// `accept` until `deadline` at the latest; an error of the kind `TimedOut`
@@ -419,13 +447,11 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut S,
     hello: &Header,
 ) -> io::Result<()> {
-    s.write_all(&header(
-        hello.version.min(VERSION),
-        ACCEPTED,
-        hello.probe,
-        &[],
-    ))
-    .await?;
+    if !hello.is_spoken() {
+        return Err(invalid("a version that is not spoken here"));
+    }
+    s.write_all(&header(hello.version, ACCEPTED, hello.probe, &[]))
+        .await?;
     s.flush().await?;
     let mut left = hello.probe as usize;
     let mut buf = vec![0u8; 1024];
@@ -468,7 +494,7 @@ mod tests {
     async fn accepts_and_echoes() {
         let (mut c, s) = tokio::io::duplex(256);
         let server = tokio::spawn(serve(s, None));
-        let ok = client(&mut c, DEFAULT_PROBE, Duration::from_secs(3), LONG)
+        let ok = client(&mut c, VERSION, DEFAULT_PROBE, Duration::from_secs(3), LONG)
             .await
             .unwrap();
         assert_eq!(ok.version, VERSION);
@@ -483,7 +509,7 @@ mod tests {
     async fn reports_refusal() {
         let (mut c, s) = tokio::io::duplex(4096);
         tokio::spawn(serve(s, Some("busy (4 sessions)")));
-        match client(&mut c, 64, Duration::from_secs(3), LONG).await {
+        match client(&mut c, VERSION, 64, Duration::from_secs(3), LONG).await {
             Err(ClientError::Refused(r)) => assert_eq!(r, "busy (4 sessions)"),
             other => panic!("{other:?}"),
         }
@@ -503,7 +529,7 @@ mod tests {
             s.write_all(&buf).await.unwrap();
             std::future::pending::<()>().await;
         });
-        match client(&mut c, 1000, Duration::from_secs(3), LONG).await {
+        match client(&mut c, VERSION, 1000, Duration::from_secs(3), LONG).await {
             Err(ClientError::Stalled { echoed, expected }) => {
                 assert_eq!((echoed, expected), (100, 1000))
             }
@@ -528,7 +554,7 @@ mod tests {
             }
         });
         let started = tokio::time::Instant::now();
-        match client(&mut c, 1000, Duration::from_secs(3), LONG).await {
+        match client(&mut c, VERSION, 1000, Duration::from_secs(3), LONG).await {
             Err(ClientError::TooSlow(d)) => assert_eq!(d, LONG),
             other => panic!("{other:?}"),
         }
@@ -542,7 +568,7 @@ mod tests {
             let _ = read_hello(&mut s).await.unwrap();
             s.write_all(&header(1, REFUSED, 0, &[])).await.unwrap();
         });
-        match client(&mut c, 4, Duration::from_secs(3), LONG).await {
+        match client(&mut c, VERSION, 4, Duration::from_secs(3), LONG).await {
             Err(ClientError::Refused(r)) => assert_eq!(r, "no reason given"),
             other => panic!("{other:?}"),
         }
@@ -557,7 +583,7 @@ mod tests {
             s.read_exact(&mut probe).await.unwrap();
             s.write_all(&probe).await.unwrap();
         });
-        let ok = client(&mut c, 4, Duration::from_secs(3), LONG).await;
+        let ok = client(&mut c, VERSION, 4, Duration::from_secs(3), LONG).await;
         assert_eq!(ok.unwrap().version, 1);
     }
 
@@ -573,7 +599,7 @@ mod tests {
             s.write_all(&header(1, status, 0, &opts)).await.unwrap();
             std::future::pending::<()>().await;
         });
-        client(&mut c, 4, Duration::from_secs(3), LONG)
+        client(&mut c, VERSION, 4, Duration::from_secs(3), LONG)
             .await
             .unwrap_err()
     }
@@ -668,16 +694,16 @@ mod tests {
             std::future::pending::<()>().await;
         });
         assert!(matches!(
-            client(&mut c, 64, Duration::from_secs(3), LONG).await,
+            client(&mut c, VERSION, 64, Duration::from_secs(3), LONG).await,
             Err(ClientError::Protocol(_))
         ));
     }
 
     #[tokio::test]
-    async fn server_answers_with_the_lower_version_and_skips_unknown_options() {
+    async fn server_skips_unknown_options() {
         let (mut c, mut s) = tokio::io::duplex(4096);
         let opts = encode_options(&vec![(200, b"future".to_vec())]);
-        let mut hello = header(7, 0, 4, &opts);
+        let mut hello = header(1, 0, 4, &opts);
         hello.extend_from_slice(b"abcd");
         c.write_all(&hello).await.unwrap();
         let h = read_hello(&mut s).await.unwrap();
@@ -740,21 +766,71 @@ mod tests {
         );
     }
 
-    /// A hello of a later version gets the reply of this one.
+    /// A hello of a version that is not spoken gets status 129 in its own
+    /// version, as in the last pair of the test vectors of docs/protocol.md.
     #[tokio::test]
-    async fn the_reply_to_a_later_version_matches_the_protocol_test_vector() {
+    async fn the_reply_to_another_version_matches_the_protocol_test_vector() {
+        let doc = include_str!("../../../docs/protocol.md");
+        let hex = |after: &str| -> Vec<u8> {
+            let rest = doc.split_once(after).expect("the vector").1;
+            let bytes = rest.split_once(": ").unwrap().1.lines().next().unwrap();
+            bytes
+                .split_whitespace()
+                .map(|b| u8::from_str_radix(b, 16).unwrap())
+                .collect()
+        };
         let (mut c, mut s) = tokio::io::duplex(4096);
-        let hello = [
-            0x42, 0x4c, 0x53, 0x48, 0x02, 0, 4, 0, 0, 0, 0x61, 0x62, 0x63, 0x64,
-        ];
-        c.write_all(&hello).await.unwrap();
-        let h = read_hello(&mut s).await.unwrap();
-        accept(&mut s, &h).await.unwrap();
-        let mut reply = [0u8; 14];
-        c.read_exact(&mut reply).await.unwrap();
-        assert_eq!(
-            reply,
-            [0x42, 0x4c, 0x53, 0x48, 0x01, 0, 4, 0, 0, 0, 0x61, 0x62, 0x63, 0x64]
+        c.write_all(&hex("\nhello of version 2 ")).await.unwrap();
+        let hello = read_hello(&mut s).await.unwrap();
+        assert!(!hello.is_spoken());
+        refuse(&mut s, &hello, NOT_THIS_VERSION, "v1")
+            .await
+            .unwrap();
+        drop(s);
+        let mut reply = Vec::new();
+        c.read_to_end(&mut reply).await.unwrap();
+        assert_eq!(reply, hex("\nreply of a server that speaks version 1 only"));
+    }
+
+    /// Whatever else a hello of another version says, the server answers
+    /// it, and does not take it for one of its own.
+    #[tokio::test]
+    async fn a_hello_of_another_version_is_answered_whatever_its_probe() {
+        for probe in [0, 4, MAX_PROBE + 1, u16::MAX] {
+            let (mut c, mut s) = tokio::io::duplex(4096);
+            c.write_all(&header(7, 0, probe, &[])).await.unwrap();
+            let hello = read_hello(&mut s).await.unwrap();
+            assert!(accept(&mut s, &hello).await.is_err());
+            refuse_version(&mut s, &hello).await.unwrap();
+            let reply = read_header(&mut c).await.unwrap();
+            assert_eq!(
+                (reply.version, reply.code, reply.probe),
+                (7, NOT_THIS_VERSION, 0)
+            );
+            let reason = String::from_utf8(reply.options[0].1.clone()).unwrap();
+            assert_eq!(
+                reason,
+                "this server does not speak version 7 of the L2CAP channel, only 1"
+            );
+        }
+    }
+
+    /// The client's hello has the version it was told, and status 129 ends
+    /// the connection attempt with the server's reason.
+    #[tokio::test]
+    async fn a_client_whose_version_is_not_spoken_stops() {
+        let (mut c, mut s) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move {
+            let hello = read_hello(&mut s).await.unwrap();
+            refuse_version(&mut s, &hello).await.unwrap();
+            hello.version
+        });
+        let e = client(&mut c, 2, 4, STALL, LONG).await.unwrap_err();
+        assert_eq!(server.await.unwrap(), 2);
+        assert!(e.ends_connection());
+        assert!(
+            matches!(&e, ClientError::NotNow(r) if r.contains("only 1")),
+            "{e:?}"
         );
     }
 
@@ -767,7 +843,7 @@ mod tests {
         // Room for the hello's header and a little of the probe.
         let (mut c, _s) = tokio::io::duplex(64);
         let started = tokio::time::Instant::now();
-        match client(&mut c, DEFAULT_PROBE, STALL, LONG).await {
+        match client(&mut c, VERSION, DEFAULT_PROBE, STALL, LONG).await {
             Err(ClientError::Stalled { echoed, expected }) => {
                 assert_eq!((echoed, expected), (0, DEFAULT_PROBE as usize))
             }
@@ -786,7 +862,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let started = tokio::time::Instant::now();
-        match client(&mut c, DEFAULT_PROBE, STALL, LONG).await {
+        match client(&mut c, VERSION, DEFAULT_PROBE, STALL, LONG).await {
             Err(ClientError::Refused(r)) => assert_eq!(r, "busy"),
             other => panic!("{other:?}"),
         }
@@ -801,7 +877,7 @@ mod tests {
             let (mut c, _s) = tokio::io::duplex(8192);
             let started = tokio::time::Instant::now();
             assert!(matches!(
-                client(&mut c, 64, stall, LONG).await,
+                client(&mut c, VERSION, 64, stall, LONG).await,
                 Err(ClientError::Stalled { .. })
             ));
             assert_eq!(started.elapsed(), stall);
@@ -835,7 +911,7 @@ mod tests {
             s.read_exact(&mut probe).await.unwrap();
             s.write_all(&reply).await.unwrap();
         });
-        client(&mut c, 4, STALL, LONG).await.unwrap_err()
+        client(&mut c, VERSION, 4, STALL, LONG).await.unwrap_err()
     }
 
     /// Replies that are no valid ones fail the attempt and nothing more:
@@ -861,6 +937,10 @@ mod tests {
             ("version 0", header(0, ACCEPTED, 4, &[])),
             ("a higher version", header(2, ACCEPTED, 4, &[])),
             ("a higher version, refused", header(2, REFUSED, 0, &[])),
+            (
+                "another version, not spoken",
+                header(2, NOT_THIS_VERSION, 0, &[]),
+            ),
             ("another probe length", header(1, ACCEPTED, 5, &[])),
             ("no probe", header(1, ACCEPTED, 0, &[])),
             ("options cut off, refused", cut_option),
@@ -895,7 +975,7 @@ mod tests {
     #[tokio::test]
     async fn hello_flags_are_reserved() {
         let (mut c, mut s) = tokio::io::duplex(4096);
-        tokio::spawn(async move { client(&mut c, 4, STALL, LONG).await });
+        tokio::spawn(async move { client(&mut c, VERSION, 4, STALL, LONG).await });
         assert_eq!(read_hello(&mut s).await.unwrap().code, 0);
 
         for flags in [0, 1, 0xFF] {
@@ -1010,12 +1090,12 @@ mod tests {
             c.shutdown().await.unwrap();
             if let Ok(h) = read_hello_within(&mut s, STALL).await {
                 hellos += 1;
-                assert!(h.version > 0 && h.probe <= MAX_PROBE);
+                assert!(h.version > 0 && (h.probe <= MAX_PROBE || !h.is_spoken()));
                 assert!(encode_options(&h.options).len() <= MAX_OPTIONS as usize);
             }
             let (mut c, mut s) = tokio::io::duplex(4096);
             s.write_all(&bytes).await.unwrap();
-            let _ = client(&mut c, 16, STALL, LONG).await.map_err(|e| {
+            let _ = client(&mut c, VERSION, 16, STALL, LONG).await.map_err(|e| {
                 assert!(!e.to_string().contains(char::is_control));
             });
         }

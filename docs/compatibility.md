@@ -67,7 +67,6 @@ them, so a server that wants to keep those clients does not rely on them:
   two.
 * A server leaves a link without a channel alone for thirty seconds
   ("Lifetime" in protocol.md). Released servers do.
-
 * `chan` and `gatt` are lists of versions. With version 1 alone they look as
   they always did. Released clients before 0.4.0 take a `chan` with more
   than one version for no channel at all, and use the GATT stream if there

@@ -23,13 +23,19 @@ fuzz_target!(|bytes: &[u8]| {
         let (mut c, mut s) = tokio::io::duplex(room);
         c.write_all(bytes).await.unwrap();
         if let Ok(hello) = channel::read_hello_within(&mut s, LIMIT).await {
-            assert!(hello.version > 0 && hello.probe <= MAX_PROBE);
+            assert!(hello.version > 0 && (hello.probe <= MAX_PROBE || !hello.is_spoken()));
             let deadline = tokio::time::Instant::now() + LIMIT;
-            let _ = channel::accept_until(&mut s, &hello, deadline).await;
+            if hello.is_spoken() {
+                let _ = channel::accept_until(&mut s, &hello, deadline).await;
+            } else {
+                channel::refuse_version(&mut s, &hello).await.unwrap();
+            }
         }
         let (mut c, mut s) = tokio::io::duplex(room);
         s.write_all(bytes).await.unwrap();
-        if let Err(e) = channel::client(&mut c, 16, Duration::from_secs(3), LIMIT).await {
+        if let Err(e) =
+            channel::client(&mut c, channel::VERSION, 16, Duration::from_secs(3), LIMIT).await
+        {
             assert!(!e.to_string().contains(char::is_control));
         }
     });

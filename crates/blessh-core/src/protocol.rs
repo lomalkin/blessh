@@ -16,6 +16,9 @@ pub const TX_UUID: Uuid = Uuid::from_u128(0x5b1e7e03_6d2c_4f4a_9a3e_2c1b0e8f4a10
 pub const PSM_UUID: Uuid = Uuid::from_u128(0xabdd3056_28fa_441d_a470_55a75a52553a);
 
 pub const VERSION: u8 = 1;
+/// Every version of the GATT stream this implementation speaks, as client
+/// and as server.
+pub const VERSIONS: &[u8] = &[VERSION];
 pub const MAGIC: [u8; 4] = *b"BLTM";
 
 /// Frame header: type (1 byte) + sequence number (u16 little endian).
@@ -340,8 +343,8 @@ pub struct Hints<'a> {
 /// Value of the INFO characteristic. `mtu` is the ATT MTU of the bearer the
 /// read arrived on, for clients that cannot query it; `busy` says that
 /// another device holds the GATT stream; `psms` are the server's L2CAP
-/// channels in the order clients try them, with the channel handshake
-/// version. A key whose value is its default is left out.
+/// channels in the order clients try them, with the versions of the channel
+/// this implementation speaks. A key whose value is its default is left out.
 pub fn info(name: &str, mtu: u16, busy: bool, psms: &[u16], hints: &Hints) -> String {
     let list = |values: &[u16]| {
         let values: Vec<String> = values.iter().map(u16::to_string).collect();
@@ -355,7 +358,7 @@ pub fn info(name: &str, mtu: u16, busy: bool, psms: &[u16], hints: &Hints) -> St
         out.push_str(&format!(
             ";psm={};chan={}",
             list(psms),
-            crate::channel::VERSION
+            crate::versions::list(crate::channel::VERSIONS)
         ));
         if hints.psm_mtu.len() == psms.len() {
             out.push_str(&format!(";psm_mtu={}", list(hints.psm_mtu)));
@@ -383,7 +386,7 @@ pub fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
 
 /// A number of an INFO value: one to five decimal digits, at most 65535.
 /// Anything else is a value this client does not understand.
-fn number(v: &str) -> Option<u16> {
+pub(crate) fn number(v: &str) -> Option<u16> {
     if v.is_empty() || v.len() > 5 || !v.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -393,19 +396,6 @@ fn number(v: &str) -> Option<u16> {
 /// Whether an INFO value says another client holds the GATT stream.
 pub fn info_busy(info: &str) -> bool {
     info_value(info, "busy") == Some("1")
-}
-
-/// The highest version of the GATT stream the server speaks: 1 unless INFO
-/// says something else, 0 when it does not serve the stream (a macOS
-/// server, for now).
-fn info_gatt_version(info: &str) -> u16 {
-    info_value(info, "gatt").and_then(number).unwrap_or(1)
-}
-
-/// Whether the server serves the GATT stream. A server of a later version
-/// speaks this client's as well.
-pub fn info_gatt(info: &str) -> bool {
-    info_gatt_version(info) >= u16::from(VERSION)
 }
 
 /// Whether the server's controller has the LE Data Length Extension as
@@ -443,15 +433,13 @@ pub fn info_s2c_sdu(info: &str) -> Option<u16> {
 
 /// The server's L2CAP channels from an INFO value, in the order of `psm`,
 /// each with the server's receive MTU on it when `psm_mtu` tells; empty if
-/// it offers none or names no handshake version in `chan`. A `psm_mtu`
+/// it offers none or no version of them that this client speaks (`chan`,
+/// see `versions`). A `psm_mtu`
 /// whose length differs from that of `psm`, or with an element that is no
 /// receive MTU, is ignored. Elements of `psm` that are no dynamic PSM, or
 /// that repeat one, are skipped; of the others the first `MAX_CHANNELS`.
 pub fn info_channels(info: &str) -> Vec<(u16, Option<u16>)> {
-    if info_value(info, "chan")
-        .and_then(number)
-        .is_none_or(|v| v == 0)
-    {
+    if crate::versions::channel_version(info, crate::channel::VERSIONS).is_none() {
         return Vec::new();
     }
     let psms: Vec<&str> = info_value(info, "psm")
@@ -475,6 +463,15 @@ pub fn info_channels(info: &str) -> Vec<(u16, Option<u16>)> {
         }
     }
     channels
+}
+
+/// Whether `psm` lists a channel at all, in whatever version.
+pub fn offers_channels(info: &str) -> bool {
+    info_value(info, "psm").is_some_and(|v| {
+        v.split(',')
+            .filter_map(number)
+            .any(|p| DYNAMIC_PSMS.contains(&p))
+    })
 }
 
 /// The server's L2CAP channels from an INFO value, in the order of `psm`;
@@ -846,7 +843,7 @@ mod info_tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 43, "test vectors read from the document");
+        assert_eq!(checked, 44, "test vectors read from the document");
     }
 
     #[test]
@@ -993,7 +990,13 @@ mod info_tests {
                 }
                 let _ = no_transport(&i, true, "no GATT", &c);
             }
-            let _ = (info_busy(&i), info_dle(&i), super::info_gatt(&i));
+            let _ = (info_busy(&i), info_dle(&i));
+            let one = crate::versions::Speaks {
+                l2cap: &[1],
+                gatt: &[1],
+            };
+            let chosen = crate::versions::choose(&i, &one).map(|t| t.l2cap.is_some());
+            assert_eq!(chosen.unwrap_or(false), !channels.is_empty(), "{i:?}");
         }
         assert!(with_channels > 9000, "{with_channels}");
     }
@@ -1048,28 +1051,10 @@ mod info_tests {
     }
 
     #[test]
-    fn info_gatt_flag() {
-        // The lines of docs/protocol.md, "Reading INFO", read from the
-        // document itself.
-        let doc = include_str!("../../../docs/protocol.md");
-        let mut checked = 0;
-        for line in doc.lines().filter(|l| l.starts_with("name=a")) {
-            let (info, expected) = line.split_once(" : ").expect("a vector");
-            let expected = match expected.trim() {
-                "stream, version 1" => true,
-                "no stream" => false,
-                other => panic!("{other}"),
-            };
-            assert_eq!(super::info_gatt(info.trim()), expected, "{info}");
-            checked += 1;
-        }
-        assert_eq!(checked, 8, "test vectors read from the document");
-    }
-
-    #[test]
     fn info_psm_values() {
         assert_eq!(info_psms("name=pi;psm=129,131;chan=1"), vec![129, 131]);
-        assert_eq!(info_psms("name=pi;psm=129;chan=2"), vec![129]);
+        assert_eq!(info_psms("name=pi;psm=129;chan=1,2"), vec![129]);
+        assert_eq!(info_psms("name=pi;psm=129;chan=2"), Vec::<u16>::new());
         assert_eq!(info_psms("name=pi;psm=129"), Vec::<u16>::new());
         assert_eq!(info_psms("name=pi;psm=129;chan=x"), Vec::<u16>::new());
         assert_eq!(info_psms("name=pi;mtu=23"), Vec::<u16>::new());

@@ -1424,6 +1424,15 @@ async fn run_l2cap_session(
     let started = Instant::now();
     let mtu = stream.as_ref().send_mtu().unwrap_or(0);
     info!("{addr}: session {id}: client connected (l2cap, {address_type} address, MTU {mtu})");
+    if !hello.is_spoken() {
+        info!(
+            "{addr}: session {id}: refused, the client chose version {} of the channel",
+            hello.version
+        );
+        let _ = channel::refuse_version(&mut stream, &hello).await;
+        let _ = stream.shutdown().await;
+        return;
+    }
     let Some(counted) = Counted::admit(&sessions, addr, args.max_sessions) else {
         info!(
             "{addr}: session {id}: refused, {} sessions in progress",

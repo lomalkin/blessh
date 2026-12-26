@@ -299,6 +299,15 @@ async fn run_session(
             return;
         }
     };
+    if !hello.is_spoken() {
+        info!(
+            "{central}: session {id}: refused, the client chose version {} of the channel",
+            hello.version
+        );
+        let _ = channel::refuse_version(&mut stream, &hello).await;
+        let _ = stream.shutdown().await;
+        return;
+    }
     if count.fetch_add(1, Ordering::SeqCst) >= args.max_sessions {
         count.fetch_sub(1, Ordering::SeqCst);
         info!(

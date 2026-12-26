@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 
 use crate::protocol::{
     CloseReason, DecodeError, Frame, HEADER_LEN, MAX_FRAME, MIN_FRAME, T_CLOSE, T_HELLO, VERSION,
+    VERSIONS,
 };
 
 /// Frames that may arrive ahead of the next expected sequence number.
@@ -44,7 +45,11 @@ impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Decode(e) => write!(f, "{e}"),
-            Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version {v}"),
+            Self::UnsupportedVersion(v) => write!(
+                f,
+                "version {v} of the GATT stream is not spoken here, only {}",
+                crate::versions::list(VERSIONS)
+            ),
             Self::UnexpectedHello => write!(f, "duplicate HELLO"),
             Self::WindowExceeded => write!(f, "peer exceeded the receive window"),
             Self::OutOfOrder { expected, got } => {
@@ -93,6 +98,8 @@ pub struct Link {
     control: VecDeque<Frame>,
     outgoing: VecDeque<u8>,
     closing: bool,
+    /// The version of the stream: both HELLOs have it.
+    version: u8,
     bytes_sent: u64,
     bytes_received: u64,
     /// Frames that arrived ahead of their turn.
@@ -102,17 +109,24 @@ pub struct Link {
 }
 
 impl Link {
-    /// Creates a link that sends frames of at most `max_frame` bytes and
-    /// allows the peer to have `recv_window` unconsumed bytes in flight.
+    /// Creates a link of version 1 that sends frames of at most `max_frame`
+    /// bytes and allows the peer to have `recv_window` unconsumed bytes in
+    /// flight.
     pub fn new(max_frame: usize, recv_window: u32) -> Self {
+        Self::with_version(VERSION, max_frame, recv_window)
+    }
+
+    /// `new` in the version a client chose from INFO.
+    pub fn with_version(version: u8, max_frame: usize, recv_window: u32) -> Self {
         let max_frame = max_frame.clamp(MIN_FRAME, MAX_FRAME);
         let mut control = VecDeque::new();
         control.push_back(Frame::Hello {
-            version: VERSION,
+            version,
             flags: 0,
             window: recv_window,
         });
         Self {
+            version,
             max_frame,
             tx_seq: 0,
             rx_seq: 0,
@@ -303,7 +317,7 @@ impl Link {
                 if self.peer_open {
                     return Err(LinkError::UnexpectedHello);
                 }
-                if version != VERSION {
+                if version != self.version {
                     return Err(LinkError::UnsupportedVersion(version));
                 }
                 self.peer_open = true;
@@ -431,6 +445,23 @@ mod tests {
             ),
             Err(LinkError::UnsupportedVersion(2))
         );
+        assert_eq!(
+            LinkError::UnsupportedVersion(2).to_string(),
+            "version 2 of the GATT stream is not spoken here, only 1"
+        );
+        // A client says the version it chose, and takes no other.
+        let mut d = Link::with_version(2, 20, 100);
+        let hello = d.poll_transmit().unwrap();
+        assert!(matches!(
+            Frame::decode(&hello),
+            Ok((0, Frame::Hello { version: 2, .. }))
+        ));
+        assert_eq!(
+            Link::new(20, 100).on_packet(&hello),
+            Err(LinkError::UnsupportedVersion(2))
+        );
+        let v1 = Link::new(20, 100).poll_transmit().unwrap();
+        assert_eq!(d.on_packet(&v1), Err(LinkError::UnsupportedVersion(1)));
         assert!(matches!(
             b.on_packet(&Frame::Credit(1).encode(500)),
             Err(LinkError::OutOfOrder { .. })

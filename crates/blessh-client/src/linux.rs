@@ -22,6 +22,7 @@ use blessh_core::{
     name,
     protocol::{self, printable, CloseReason, INFO_UUID, RX_UUID, SERVICE_UUID, TX_UUID},
     relay::{self, End},
+    versions::{self, NoTransport, Speaks, Transports},
 };
 use bluer::{
     gatt::{
@@ -785,7 +786,7 @@ async fn session(
             link => link,
         };
         if let Some((link, i)) = link {
-            let offered = gatt_stream_offered(&i);
+            let offered = transports(&i, true);
             release(&dev, link, lock.last_user()).await;
             lock.reshare();
             offered?;
@@ -832,10 +833,19 @@ async fn session(
     // What is known about the server's channels: its INFO, or what the
     // blessh that read it shares.
     let channels = info.clone().or(shared).unwrap_or_default();
-    if !protocol::info_psms(&channels).is_empty() {
+    let usable = match transports(&channels, false) {
+        Ok(t) => t,
+        Err(e) => {
+            if let Some(l) = link {
+                release(&dev, l, lock.last_user()).await;
+            }
+            return Err(e);
+        }
+    };
+    if let Some(version) = usable.l2cap {
         lock.set_channels(&channels);
         let peer_type = dev.address_type().await?;
-        match open_channel(local, hci, addr, peer_type, &channels, args).await? {
+        match open_channel(local, hci, addr, peer_type, &channels, version, args).await? {
             Opened::Channel(stream, how) => {
                 eprintln!("blessh: {} {addr}: {how}", printable(&name));
                 // The link stays up and the server's bluetoothd keeps
@@ -860,14 +870,10 @@ async fn session(
                 }
                 return code;
             }
-            Opened::None { why } => no_gatt_stream(&channels, why)?,
+            Opened::None { why } if usable.gatt.is_none() => return Err(why.into()),
+            Opened::None { .. } => {}
         }
         warn!("no L2CAP channel works; using the GATT stream");
-    } else if let Err(e) = gatt_stream_offered(&channels) {
-        if let Some(l) = link {
-            release(&dev, l, lock.last_user()).await;
-        }
-        return Err(e);
     }
     // The GATT stream needs bluetoothd's GATT client, so the link must be
     // bluetoothd's: give this one up first.
@@ -949,14 +955,16 @@ async fn bluetoothd_session(
         }
     };
     let channels = info.as_deref().unwrap_or_default();
-    if !protocol::info_psms(channels).is_empty() && !args.gatt {
+    let usable = transports(channels, args.gatt)?;
+    if let Some(version) = usable.l2cap {
         let peer_type = dev.address_type().await?;
-        match open_channel(local, hci, addr, peer_type, channels, args).await? {
+        match open_channel(local, hci, addr, peer_type, channels, version, args).await? {
             Opened::Channel(stream, how) => {
                 eprintln!("blessh: {} {addr}: {how}", printable(name));
                 return relay_channel(stream).await;
             }
-            Opened::None { why } => no_gatt_stream(channels, why)?,
+            Opened::None { why } if usable.gatt.is_none() => return Err(why.into()),
+            Opened::None { .. } => {}
         }
         warn!("no L2CAP channel works; using the GATT stream");
         stale = true;
@@ -967,8 +975,11 @@ async fn bluetoothd_session(
             info = Some(i);
         }
     }
-    gatt_stream_offered(info.as_deref().unwrap_or_default())?;
-    gatt_session(&chars, info.as_deref(), args, name, addr).await
+    // Without an INFO the server is taken for one that serves version 1.
+    let version = transports(info.as_deref().unwrap_or_default(), true)?
+        .gatt
+        .ok_or(protocol::NOTHING_OFFERED)?;
+    gatt_session(&chars, info.as_deref(), version, args, name, addr).await
 }
 
 /// Reads INFO through bluetoothd.
@@ -986,6 +997,7 @@ async fn read_info(chars: &Chars) -> Option<String> {
 async fn gatt_session(
     chars: &Chars,
     info: Option<&str>,
+    version: u8,
     args: &ProxyArgs,
     name: &str,
     addr: Address,
@@ -1014,13 +1026,13 @@ async fn gatt_session(
             "blessh: {} {addr}: gatt, frame {size}, writes with response",
             printable(name)
         );
-        let link = Link::new(size, args.window);
+        let link = Link::with_version(version, size, args.window);
         relay_gatt(link, GattRx(notify), RequestTx(chars.rx.clone())).await
     } else {
         let writer = chars.rx.write_io().await?;
         let size = frame(writer.mtu());
         eprintln!("blessh: {} {addr}: gatt, frame {size}", printable(name));
-        let link = Link::new(size, args.window);
+        let link = Link::with_version(version, size, args.window);
         relay_gatt(link, GattRx(notify), GattTx(Arc::new(writer))).await
     }
 }
@@ -1087,27 +1099,21 @@ enum Opened {
     None { why: String },
 }
 
-/// Ends the connection attempt when no channel works and INFO says that
-/// the server has no GATT stream to fall back to: the pair has no common
-/// transport, which is not a timeout.
-fn no_gatt_stream(info: &str, why: String) -> Result<()> {
-    if protocol::info_gatt(info) {
-        return Ok(());
-    }
-    Err(why.into())
-}
-
-/// An error when INFO says that the server has no GATT stream, for a client
-/// that has no channel to use either: going on through bluetoothd would end
-/// in an error that says nothing.
-fn gatt_stream_offered(info: &str) -> Result<()> {
-    if protocol::info_gatt(info) {
-        return Ok(());
-    }
-    if protocol::info_psms(info).is_empty() {
-        return Err(protocol::NOTHING_OFFERED.into());
-    }
-    Err("the server has no GATT stream, only L2CAP channels".into())
+/// The transports to use with the server that sent `info`, each in the
+/// highest version both sides speak (docs/protocol.md, "Versions"), or why
+/// there is none: nothing is tried then. With `gatt_only` the L2CAP
+/// channels are left aside.
+fn transports(info: &str, gatt_only: bool) -> Result<Transports> {
+    let speaks = Speaks {
+        l2cap: if gatt_only { &[] } else { channel::VERSIONS },
+        gatt: protocol::VERSIONS,
+    };
+    versions::choose(info, &speaks).map_err(|e| match e {
+        NoTransport::NotOffered if gatt_only && !protocol::info_psms(info).is_empty() => {
+            "the server has no GATT stream, only L2CAP channels".into()
+        }
+        e => e.to_string().into(),
+    })
 }
 
 /// Opens the first channel that passes the handshake, in the order that
@@ -1122,6 +1128,7 @@ async fn open_channel(
     addr: Address,
     peer_type: bluer::AddressType,
     info: &str,
+    version: u8,
     args: &ProxyArgs,
 ) -> Result<Opened> {
     // The controller's answer matters only for a server that says so.
@@ -1164,6 +1171,7 @@ async fn open_channel(
             };
         match channel::client(
             &mut stream,
+            version,
             probe,
             Duration::from_secs(args.stall_timeout),
             Duration::from_secs(args.handshake_timeout),
@@ -1253,8 +1261,8 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_name, adapter_off, channel_line, eatt_channels, gatt_stream_offered, is_candidate,
-        no_adapter, no_gatt_stream, protocol, shared_info, Chosen, DeviceLock,
+        adapter_name, adapter_off, channel_line, eatt_channels, is_candidate, no_adapter, protocol,
+        shared_info, transports, Chosen, DeviceLock,
     };
 
     #[test]
@@ -1349,7 +1357,7 @@ mod tests {
             protocol::attempts(&mac, &client),
             protocol::attempts(info, &client)
         );
-        assert!(!protocol::info_gatt(&mac));
+        assert_eq!(transports(&mac, false).unwrap().gatt, None);
         assert_eq!(shared_info(";junk;psm=128"), "psm=128");
         // Nothing in it can look like another line of the file, and a value
         // that is none stays one.
@@ -1388,14 +1396,18 @@ mod tests {
 
     #[test]
     fn a_server_without_a_gatt_stream_is_not_asked_for_one() {
-        assert!(gatt_stream_offered("").is_ok());
-        assert!(gatt_stream_offered("name=pi;psm=128;chan=1").is_ok());
+        // Nothing known: the stream is tried.
+        assert_eq!(transports("", false).unwrap().gatt, Some(1));
+        let pi = transports("name=pi;psm=128;chan=1", false).unwrap();
+        assert_eq!((pi.l2cap, pi.gatt), (Some(1), Some(1)));
         for none in ["", ";chan=0;psm=192", ";psm=192", ";psm=0,x;chan=1"] {
-            let e = gatt_stream_offered(&format!("name=mac;gatt=0{none}")).unwrap_err();
+            let e = transports(&format!("name=mac;gatt=0{none}"), false).unwrap_err();
             assert_eq!(e.to_string(), protocol::NOTHING_OFFERED, "{none}");
         }
+        let mac = "name=mac;psm=192;chan=1;gatt=0";
+        assert_eq!(transports(mac, false).unwrap().gatt, None);
         // With `--gatt`.
-        let e = gatt_stream_offered("name=mac;psm=192;chan=1;gatt=0").unwrap_err();
+        let e = transports(mac, true).unwrap_err();
         assert_eq!(
             e.to_string(),
             "the server has no GATT stream, only L2CAP channels"
@@ -1403,11 +1415,20 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_a_gatt_stream_ends_the_attempt_when_no_channel_works() {
-        let why = || "every channel stalled".to_owned();
-        assert!(no_gatt_stream("name=pi;psm=128;chan=1", why()).is_ok());
-        let e = no_gatt_stream("name=mac;psm=192;chan=1;gatt=0", why()).unwrap_err();
-        assert_eq!(e.to_string(), "every channel stalled");
+    fn a_server_of_other_versions_is_not_tried() {
+        for (info, gatt_only) in [
+            ("psm=192;chan=2;gatt=0", false),
+            ("psm=128;chan=2;gatt=2", false),
+            ("psm=128;chan=1;gatt=2", true),
+        ] {
+            let e = transports(info, gatt_only).unwrap_err().to_string();
+            assert!(e.ends_with(": update blessh on this side"), "{info}: {e}");
+        }
+        // One transport is enough.
+        let t = transports("psm=128;chan=2", false).unwrap();
+        assert_eq!((t.l2cap, t.gatt), (None, Some(1)));
+        let t = transports("psm=128;chan=1,2;gatt=2", false).unwrap();
+        assert_eq!((t.l2cap, t.gatt), (Some(1), None));
     }
 
     #[test]

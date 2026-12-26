@@ -22,6 +22,7 @@ use blessh_core::{
     bridge, channel, name,
     protocol::{self, printable, INFO_UUID},
     relay::{self, End},
+    versions::{self, NoTransport, Speaks, Transports},
 };
 use log::{info, warn};
 
@@ -226,6 +227,24 @@ struct Offer {
     attempts: Vec<protocol::Attempt>,
     /// Whether INFO moved the first attempt to the front.
     hinted: bool,
+    /// The version of the channel to use.
+    version: u8,
+}
+
+/// The version of the server's L2CAP channels to use: the only transport of
+/// this client.
+fn channel_version(info: &str) -> io::Result<u8> {
+    let speaks = Speaks {
+        l2cap: channel::VERSIONS,
+        gatt: &[],
+    };
+    match versions::choose(info, &speaks) {
+        Ok(Transports { l2cap: Some(v), .. }) => Ok(v),
+        Ok(_) | Err(NoTransport::NotOffered) => Err(io::Error::other(
+            "the server offers no L2CAP channel; the GATT stream is not available on macOS yet",
+        )),
+        Err(e) => Err(io::Error::other(e.to_string())),
+    }
 }
 
 /// Finds the server, connects and reads INFO. CoreBluetooth calls block,
@@ -263,18 +282,21 @@ fn open(
         crate::cache::put_device(n, &found.id);
     }
     info!("server info: {}", printable(&info));
+    let version = match channel_version(&info) {
+        Ok(v) => v,
+        Err(e) => {
+            central.disconnect(&found.peripheral);
+            return Err(e);
+        }
+    };
     // For a server that says its controller has no LE Data Length
     // Extension, the first channel with a small receive MTU comes first.
     let (attempts, hinted) = protocol::attempts(&info, &CLIENT);
-    if attempts.is_empty() {
-        return Err(io::Error::other(
-            "the server offers no L2CAP channel; the GATT stream is not available on macOS yet",
-        ));
-    }
     let offer = Offer {
         info,
         attempts,
         hinted,
+        version,
     };
     Ok((central, found, offer))
 }
@@ -357,6 +379,7 @@ async fn open_channel(
         };
         match channel::client(
             &mut stream,
+            offer.version,
             probe,
             Duration::from_secs(args.stall_timeout),
             Duration::from_secs(args.handshake_timeout),

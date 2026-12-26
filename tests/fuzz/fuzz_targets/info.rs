@@ -3,9 +3,13 @@
 //! chooses its receive MTU always has a small one among its attempts.
 #![no_main]
 
-use blessh_core::protocol::{
-    attempts, info_busy, info_channels, info_gatt, no_transport, Client, DYNAMIC_PSMS,
-    MAX_CHANNELS, SMALL_MTU,
+use blessh_core::{
+    channel,
+    protocol::{
+        attempts, info_busy, info_channels, no_transport, Client, DYNAMIC_PSMS, MAX_CHANNELS,
+        SMALL_MTU, VERSIONS,
+    },
+    versions::{choose, Speaks},
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -28,6 +32,17 @@ fuzz_target!(|input: (&str, Option<u16>, Option<bool>, bool)| {
             .iter()
             .any(|a| a.receive_mtu.is_some_and(|m| m <= SMALL_MTU)));
     }
-    let _ = (info_busy(info), info_gatt(info));
+    let _ = info_busy(info);
+    let speaks = Speaks {
+        l2cap: channel::VERSIONS,
+        gatt: VERSIONS,
+    };
+    match choose(info, &speaks) {
+        Ok(t) => assert_eq!(t.l2cap.is_some(), !channels.is_empty()),
+        Err(e) => {
+            assert!(channels.is_empty());
+            assert!(!e.to_string().contains(char::is_control));
+        }
+    }
     let _ = no_transport(info, true, "no GATT stream", &client);
 });
