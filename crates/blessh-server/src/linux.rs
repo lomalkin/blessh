@@ -580,6 +580,34 @@ async fn wait_interfaces(adapter: &Adapter) -> bluer::Result<()> {
     }
 }
 
+/// How long the controller has to answer; it answers in milliseconds.
+const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether the controller of `adapter` has the LE Data Length Extension,
+/// which INFO tells clients (`dle=0`); None when it cannot be asked.
+async fn data_length_extension(adapter: &str) -> Option<bool> {
+    let Some(index) = blessh_ble::hci::index(adapter) else {
+        debug!("adapter {adapter}: no HCI index in its name, the controller is not asked");
+        return None;
+    };
+    let asked = tokio::task::spawn_blocking(move || {
+        blessh_ble::hci::has_data_length_extension(index, CONTROLLER_TIMEOUT)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    match asked {
+        Ok(dle) => {
+            let has = if dle { "has" } else { "has no" };
+            debug!("adapter {adapter}: the controller {has} LE Data Length Extension");
+            Some(dle)
+        }
+        Err(e) => {
+            debug!("adapter {adapter}: cannot ask the controller for its commands: {e}");
+            None
+        }
+    }
+}
+
 async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error>> {
     let session = bluer::Session::new().await?;
     let adapter = wait_adapter(&session, args.adapter.as_deref()).await?;
@@ -617,6 +645,8 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     }
     let psms: Vec<u16> = listeners.iter().map(|(_, p, _)| *p).collect();
     let psm = psms.first().copied();
+    let psm_mtu: Vec<u16> = listeners.iter().map(|(_, _, m)| *m).collect();
+    let no_dle = !data_length_extension(adapter.name()).await.unwrap_or(true);
 
     let info_name = name.clone();
     let info_psms = psms.clone();
@@ -646,14 +676,23 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         .last_activity
                         .insert(req.device_address, Instant::now());
                     let holder = *info_holder.lock().unwrap();
-                    let (adapter, name, psms) =
-                        (info_adapter.clone(), info_name.clone(), info_psms.clone());
+                    let (adapter, name, psms, psm_mtu) = (
+                        info_adapter.clone(),
+                        info_name.clone(),
+                        info_psms.clone(),
+                        psm_mtu.clone(),
+                    );
                     async move {
                         let busy = match holder {
                             Some(h) if h != req.device_address => is_connected(&adapter, h).await,
                             _ => false,
                         };
-                        let v = protocol::info(&name, req.mtu, busy, &psms).into_bytes();
+                        let hints = protocol::Hints {
+                            psm_mtu: &psm_mtu,
+                            no_dle,
+                            small_s2c_sdu: false,
+                        };
+                        let v = protocol::info(&name, req.mtu, busy, &psms, &hints).into_bytes();
                         protocol::read_at(&v, req.offset)
                             .map(<[u8]>::to_vec)
                             .ok_or(ReqError::InvalidOffset)

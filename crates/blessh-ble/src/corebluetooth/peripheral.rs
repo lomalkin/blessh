@@ -113,10 +113,16 @@ define_class!(
                 let mtu =
                     unsafe { request.central().maximumUpdateValueLength() }.min(65532) as u16 + 3;
                 let psms: Vec<u16> = psm.into_iter().collect();
+                // CoreBluetooth stalls sending large SDUs to a peer whose
+                // controller has no LE Data Length Extension.
+                let hints = protocol::Hints {
+                    small_s2c_sdu: true,
+                    ..Default::default()
+                };
                 // No GATT stream on macOS yet.
                 format!(
                     "{};gatt=0",
-                    protocol::info(&self.ivars().name, mtu, false, &psms)
+                    protocol::info(&self.ivars().name, mtu, false, &psms, &hints)
                 )
                 .into_bytes()
             } else if uuid == PSM_UUID.to_string() {
