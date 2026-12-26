@@ -18,11 +18,13 @@ under this name; what came before is not counted.
   always present; clients ignore unknown keys. Keys are lower-case
   letters, digits and `_`; the prefixes `s2c_`, `c2s_`, `psm_` and `x_`
   keep their meaning, and no key starting with `x_` is ever defined.
-  A key that is absent means its default.
-* **L2CAP channels:** dynamic PSMs listed by INFO `psm` in the order to
-  try them, the first also in the PSM characteristic; security level low;
-  the channel handshake of INFO `chan` (magic `BLSH`, version, status,
-  probe echo, options), then raw SSH; one session per channel.
+  A key that is absent means its default, and so does a key with a value
+  the client does not understand.
+* **L2CAP channels:** dynamic PSMs listed by INFO `psm` in the default
+  order of the attempts, the first also in the PSM characteristic;
+  security level low; the channel handshake (magic `BLSH`, version,
+  status, probe echo, options) in a version from 1 to INFO `chan`, then
+  raw SSH; one session per channel.
 * **GATT stream (BleStream v1):** header (type u8, sequence u16 LE), the
   four frame types and their payloads, sequence numbering of every frame,
   reorder window of 64, frame size min(ATT_MTU − 3, 500), one frame per
@@ -44,21 +46,31 @@ under this name; what came before is not counted.
   `psm`, `chan` and `gatt` have been there since 0.2.0. `s2c_sdu`, `dle` and
   `psm_mtu` came with 0.4.0: hints for the first attempt, which a client
   that does not know them does without at the price of a slower start.
-* **Channels** may be added to the `psm` list or reordered; clients try
-  them in order and must accept any number.
+  The default of a new key is what a server that predates the key would
+  mean by saying nothing, so it is never a positive claim. A known key
+  may get new values: clients take a value they do not understand for an
+  absent key.
+* **Channels** may be added to the `psm` list or reordered; clients make
+  their attempts in the order of "Choosing the channel" (by default the
+  listed order), accept a list of any length and may use only its first
+  four channels.
 * **Characteristics** may be added; existing UUIDs and properties stay.
 * **Channel handshake:** options may be added (receivers ignore unknown
   types) and refusal reasons may change (clients show them, never parse
-  them). A new handshake version is negotiated: the server answers with
-  the lower version, and a server keeps answering every version it ever
-  listed in `chan`. Flags stay 0 until a version defines them.
+  them). A new handshake version is negotiated: `chan` names the highest
+  version the server speaks, a client that speaks any version from 1 to
+  that one sends the highest both speak, and a server keeps answering
+  every version from 1 to its `chan`. Every version starts its hello and
+  its reply with `BLSH` and the version byte. Flags stay 0 until a
+  version defines them.
 * **HELLO flags** and **trailing bytes** of the GATT stream: both sides
   send 0 and ignore what they do not know; a new optional feature gets a
   flag bit and is used only when both HELLOs set it.
 * **New CLOSE reasons** may be added; receivers accept unknown reasons.
 * **Not extensible without a version bump:** new GATT frame types and a
-  different HELLO version (v1 receivers reject both); on a channel, the
-  hello and reply headers of a handshake version.
+  different HELLO version (v1 receivers reject both); on a channel, what
+  follows the version byte in the hello and the reply of a handshake
+  version.
 
 ## Not part of the contract
 
