@@ -29,17 +29,21 @@ extended") may differ from this list towards a peer that has given it.
   `BLSH`, version, flags or status, two lengths) and the form of its
   options, the same in every version, as is the meaning of flags, statuses
   and option types; the probe echo; then raw SSH; one session per channel.
-  A server speaks every version from 1 to INFO `chan`.
+  INFO `chan` names every version the server speaks.
 * **GATT stream (BleStream v1):** header (type u8, sequence u16 LE), the
   four frame types and their payloads, sequence numbering of every frame,
   reorder window of 64, frame size min(ATT_MTU − 3, 500), one frame per
   ATT PDU with either write type on RX, the HELLO handshake (either side
   first, nothing before the peer's HELLO except HELLO or CLOSE with
   sequence 0), credit flow control, CLOSE reasons 0 to 4, `busy=1` in
-  INFO while another device holds the stream. A server speaks every version
-  from 1 to INFO `gatt`, which is 1 when absent; `gatt=0` means no
+  INFO while another device holds the stream. INFO `gatt` names every
+  version the server speaks, version 1 when absent; `gatt=0` means no
   stream. The test vectors in protocol.md stay valid and are checked by the Rust tests and by
   `BleStreamLinkTest` in the Android client.
+* **What every version has in common** and the **mandatory versions**, today
+  version 1 of either transport: "Versions" in protocol.md. As long as a
+  version is mandatory, every two implementations that have a transport in
+  common have a version of it in common.
 * **Payload:** a plain SSH connection to the server's sshd with the
   system host keys; the package never changes them.
 * **Behaviour:** the server ends a session when its channel or link goes
@@ -64,11 +68,11 @@ them, so a server that wants to keep those clients does not rely on them:
 * A server leaves a link without a channel alone for thirty seconds
   ("Lifetime" in protocol.md). Released servers do.
 
-`chan` and `gatt` as the highest version, and not the only one, are also
-written down since 0.4.0, but every released client acts that way: it takes
-any `chan` of 1 or more and any `gatt` but 0, and speaks version 1. A later
-server with `chan=2` or `gatt=2` keeps those clients, because it still
-speaks version 1.
+* `chan` and `gatt` are lists of versions. With version 1 alone they look as
+  they always did. Released clients before 0.4.0 take a `chan` with more
+  than one version for no channel at all, and use the GATT stream if there
+  is one; any `gatt` but `0` they take for version 1. So the first server
+  that speaks a second version of the channel loses them on L2CAP.
 
 Before 0.4.0 servers also sent `proto=1`. No released client reads it, and
 servers from 0.4.0 on do not send it.
@@ -87,8 +91,8 @@ extended". In detail:
   mean by saying nothing. A known key may get new values, which clients
   from 0.4.0 on take for an absent key when they do not understand them.
   `busy` is the exception: its values stay `0` and `1`, because absence
-  promises something there. A larger `gatt` is a later version of the
-  stream, never something else.
+  promises something there. The values of `chan` and `gatt` are versions,
+  never something else.
 * **Channels** may be added to the `psm` list or reordered; the list may
   have any length. Clients make their attempts in the order of "Choosing
   the channel" (by default the listed order) and, if they need to, get to
@@ -102,14 +106,13 @@ extended". In detail:
   types) and refusal reasons may change (clients show them, never parse
   them). Reply statuses may be added within the ranges of
   protocol.md; the ranges, and what a client does with a status of each,
-  stay, so a client acts on a status it does not know by its range. A
-  new version of the channel, of its handshake or of what follows it, is
-  negotiated: `chan` names the highest version
-  the server speaks, a client that speaks any version from 1 to
-  that one sends the highest both speak, and a server keeps answering
-  every version from 1 to its `chan`.
-* **A new version of the GATT stream** is negotiated in the same way with
-  `gatt` and the version of the client's HELLO.
+  stay, so a client acts on a status it does not know by its range.
+* **A new version** of the channel or of the GATT stream is the last resort,
+  for what an INFO key, an option or a flag cannot carry. The server names
+  the versions it speaks, the client takes the highest it speaks too, and
+  the server answers in that one. A version stops being mandatory only
+  after a later one was mandatory beside it for at least one release, whose
+  notes announced it ("Versions" in protocol.md).
 * **Flags of the channel's hello** say what the client understands. None is
   defined; a bit that gets a meaning is not used again for something else,
   and when they run out an option of the hello continues them.

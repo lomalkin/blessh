@@ -34,8 +34,8 @@ A server:
   `name`, and the keys that describe the transports it offers
   ([GATT service](#gatt-service)).
 * MUST offer at least one transport. A server with L2CAP channels MUST
-  list them in `psm`, those a client may need among the first four, set
-  `chan`, speak every version of the channel from 1 to it, put
+  list them in `psm`, those a client may need among the first four, name
+  in `chan` every version of the channel it speaks, put
   the first PSM in the PSM characteristic, and run the channel handshake
   on every channel ([L2CAP channel](#l2cap-channel)). A server that does
   not serve the GATT stream MUST say so with `gatt=0`. A server SHOULD
@@ -57,6 +57,9 @@ A server:
   whose session it does not run with a reply that says so, not by closing
   it silently; a channel whose handshake does not complete it closes
   without a reply ([Channel handshake](#channel-handshake)).
+* MUST speak, of every transport it offers, the versions that are
+  mandatory, and answer a client in the version the client chose
+  ([Versions](#versions)).
 * MUST NOT use what a client has to understand first towards a client that
   did not say that it does ([How the protocol is
   extended](#how-the-protocol-is-extended)).
@@ -67,14 +70,19 @@ A client:
   say, select them by name or address, compare names as the name rules
   say, ignore INFO keys it does not know and take a value it does not
   understand for an absent key ([Reading INFO](#reading-info)).
-* MUST use the L2CAP channels when the server lists them, `chan` is 1 or
-  more and the platform has L2CAP: make its attempts in the order of
+* MUST speak, of every transport it uses, the versions that are mandatory;
+  use a transport only in a version that INFO names, the highest it speaks
+  itself; and tell its user when there is none, and which side is the
+  older one ([Versions](#versions)).
+* MUST use the L2CAP channels when the server lists them, `chan` names a
+  version that the client speaks and the platform has L2CAP: make its attempts in the order of
   [Choosing the channel](#choosing-the-channel) (by default the listed
   order), run the handshake, and go on to the next attempt when one stalls
   or fails ([Channel handshake](#channel-handshake)). If none of them
   works it MUST have tried at least the first four channels. It MUST fall
-  back to the GATT stream after the channels, unless INFO has `gatt=0`,
-  and MUST NOT try the GATT stream of a server with `gatt=0`.
+  back to the GATT stream after the channels, unless INFO has `gatt=0` or
+  names no version of the stream that the client speaks; in these two cases
+  it MUST NOT try the stream.
 * MUST act on the range a reply's status is in, whether it knows the
   status or not ([Channel handshake](#channel-handshake)): a refusal (1 to 63)
   and "not now" (128 to 191) end the whole connection attempt, the GATT
@@ -116,13 +124,14 @@ macOS, and `blessh-loopback` for the GATT stream without a radio
 ## How the protocol is extended
 
 An addition belongs to one of three classes, by what happens when the
-other side does not know it:
+other side does not know it. The first that fits is taken: a new version is
+for what neither of the others can carry.
 
 | Class | What it is | How it is added |
 |---|---|---|
 | Can be ignored | a side that does not know it works as before | a new INFO key, or a new option of a hello or a reply. Receivers ignore those they do not know, so nothing announces it |
 | Needs consent | a side that does not know it would misread it | the side that has to understand it says that it does, and the other uses it only then. A server says so with an INFO key or, on the GATT stream, a flag in its HELLO; a client with a flag in its hello or HELLO |
-| Changes the format | a side that does not know it cannot read on | a new version of the transport, which INFO offers: `chan` for the L2CAP channel, `gatt` for the GATT stream |
+| Changes the format | a side that does not know it cannot read on | a new version of the transport ([Versions](#versions)) |
 
 A flag is a statement of the side that sends it, "I understand this", and
 asks for nothing. A side that relies on it checks the flag of this very
@@ -136,12 +145,105 @@ hello run out, an option of the hello continues them.
 
 **Reserved**, here and below, means: not to be used until this
 specification describes it. That goes for every flag bit, every free
-status of a reply and every free type of an option.
+status of a reply, every free type of an option and every free version
+number.
 
-The two versions work alike. INFO names the highest version the server
-speaks, and the server speaks every version from 1 to it. The client takes
-the highest that both speak, says it in the first message, and the server
-answers in that version.
+### Versions
+
+Each transport has versions of its own: the L2CAP channel, with its
+handshake and what follows it, and the GATT stream. A version is a number
+from 1 to 255. There is no version of the protocol as a whole.
+
+The server names every version it speaks, in INFO: `chan=1,2` for its
+channels, `gatt=1,2` for the stream. No version follows from another: a
+server that names 2 only does not speak 1. Every channel of `psm` speaks
+every version of `chan`.
+
+The client chooses, before it opens anything:
+
+1. For each transport that its platform has and the server offers, it takes
+   the highest version that both speak. A transport without one is not
+   used, as if the server did not offer it.
+2. It uses the L2CAP channels if there is a version for them, and the GATT
+   stream after them or instead of them if there is a version for that.
+3. If no transport is left and a version is the reason, it MUST say so
+   without trying a channel or the stream, with the versions of both sides.
+   When the highest version of the server is below the lowest of the
+   client, the server is the one to update; when the lowest version of the
+   server is above the highest of the client, the client is.
+
+The client says the version in its first message, the hello of a channel or
+the HELLO of the stream, and the server answers in that version, never in
+another. The server can have changed since the client read INFO, for
+example by an upgrade. A server that does not speak the version of a hello
+answers with status 129 ([Channel handshake](#channel-handshake)), one that
+does not speak the version of a HELLO with CLOSE reason 2; either SHOULD
+name the versions it speaks in its text for people. The user's next try
+reads INFO again and finds the right one.
+
+For two sides to always have a version in common, some are mandatory. Who
+offers or uses a transport MUST speak its mandatory versions, and MAY speak
+others:
+
+| Transport | Versions described here | Mandatory |
+|---|---|---|
+| L2CAP channel | 1 | 1 |
+| GATT stream | 1 | 1 |
+
+A version leaves the last column only by a change of this document, and
+only after a later one has been mandatory beside it in at least one
+release, whose notes announced it. So neighbours always understand each
+other, and a version that turned out to be harmful can still go.
+
+What all versions have in common, since the choice rests on it:
+
+* the service UUID, the INFO characteristic, the form of INFO and the
+  meaning of `name`, `psm`, `chan` and `gatt`;
+* on a channel, the ten bytes of the hello and of the reply up to and
+  including `options_len`, the form of the options, and the meaning of the
+  flags, the statuses and the types of the options;
+* on the GATT stream, the header of a frame, `"BLTM"` and the version at the
+  start of the HELLO's payload, and the CLOSE frame.
+
+Everything else may differ from version to version. A change to one of
+these takes another service UUID, and with it another protocol, whose
+servers the clients of this one do not see.
+
+INFO is not authenticated: a device can name fewer versions than the
+server speaks and so make a client use an older one. This gives nothing
+away, as SSH protects the session in every version; a version for which
+that did not hold would have to leave the implementations, not only the
+table.
+
+Test vectors. The client has the versions given for each transport, `-`
+for a transport that its platform lacks. The result is the transports in
+the order of use, each with its version, or the message:
+
+| INFO | Client: L2CAP | Client: GATT | Result |
+|---|---|---|---|
+| `name=a;psm=128;chan=1` | 1 | 1 | L2CAP 1, GATT 1 |
+| `name=a;psm=128;chan=1,2` | 1 | 1 | L2CAP 1, GATT 1 |
+| `name=a;psm=128;chan=1` | 1,2 | 1,2 | L2CAP 1, GATT 1 |
+| `name=a;psm=128;chan=2,1;gatt=1,2` | 1,2 | 1,2 | L2CAP 2, GATT 2 |
+| `name=a;psm=128;chan=2,3;gatt=0` | 1,2 | 1 | L2CAP 2 |
+| `name=a;psm=128;chan=1,3;gatt=0` | 1,2 | 1 | L2CAP 1 |
+| `name=a;psm=128;chan=2` | 1 | 1 | GATT 1 |
+| `name=a;psm=128;chan=1;gatt=2` | 1 | 1 | L2CAP 1 |
+| `name=a;psm=128;chan=1,2;gatt=0` | - | 1 | no transport |
+| `name=a;psm=128;chan=2;gatt=0` | 1 | 1 | update the client |
+| `name=a;psm=128;chan=2;gatt=2` | 1 | 1 | update the client |
+| `name=a;psm=128;chan=1;gatt=0` | 2,3 | 1 | update the server |
+| `name=a;psm=128;chan=1,4;gatt=0` | 2,3 | 1 | no version in common |
+| `name=a;gatt=2` | - | 1 | update the client |
+| `name=a` | 1 | 1 | GATT 1 |
+| `name=a;gatt=0` | 1 | 1 | no transport |
+| `name=a;psm=128;chan=1,x,,1,256,0;gatt=0` | 1 | 1 | L2CAP 1 |
+| `name=a;psm=128;chan=x` | 1 | 1 | GATT 1 |
+| `name=a;psm=128;chan=0` | 1 | 1 | GATT 1 |
+| `name=a;gatt=x` | 1 | 1 | GATT 1 |
+| `name=a;gatt=` | 1 | 1 | GATT 1 |
+| `name=a;gatt=0,1` | 1 | 1 | GATT 1 |
+| `name=a;gatt=0;gatt=1` | 1 | 1 | no transport |
 
 ## Discovery
 
@@ -251,16 +353,16 @@ The keys:
 | `name` | name: the server's name, the one it advertises | always sent |
 | `mtu` | number of 23 or more: the ATT MTU of the bearer the read arrived on (not the MTU of a channel), worked out at every read, for clients that cannot query it | not known |
 | `psm` | list: PSMs of the server's L2CAP channels, each from 128 to 255 and none twice, in the default order of the attempts. The list may have any length; a client that needs to tries at least the first four, so a server puts among them every channel that a client may need | the server offers no channel |
-| `chan` | number: the highest version of blessh's transport over L2CAP that the server speaks (`1`): of the handshake and of what follows it on the channel. Sent with `psm`. The server speaks every version from 1 to it. A client uses the channels when it speaks any of them, and the GATT stream otherwise | no channel |
+| `chan` | list: every version of blessh's transport over L2CAP that the server speaks (`1` today), each from 1 to 255, in any order: of the handshake and of what follows it on the channel ([Versions](#versions)). Sent with `psm` | no channel |
 | `psm_mtu` | list: the server's receive MTU on each channel, in bytes, each 23 or more; for all channels or not at all | not known |
 | `busy` | flag: `1` while another device holds the GATT stream. Concerns the GATT stream only | `0` |
-| `gatt` | number: the highest version of the GATT stream that the server speaks (`1`), or `0` when it does not serve the stream (a macOS server). The server speaks every version from 1 to it | `1` |
+| `gatt` | list: every version of the GATT stream that the server speaks (`1` today), each from 1 to 255, in any order ([Versions](#versions)); or `0` alone when it does not serve the stream (a macOS server) | `1` |
 | `dle` | flag: `0` when the server's controller, the one that carries the link, is known to have no LE Data Length Extension | it has it, or the server cannot tell |
 | `s2c_sdu` | number N of 23 or more, an upper bound: a client whose controller has no LE Data Length Extension should ask this server for SDUs of at most N bytes, because the server's Bluetooth stack is known to stall sending larger ones to such a client ([Choosing the channel](#choosing-the-channel)) | the server's stack does not stall this way, or the server does not say |
 
 A server whose INFO would exceed 512 bytes leaves out `x_` keys first, then
 `s2c_sdu`, `dle`, `psm_mtu` and `mtu`, without which a client is only
-slower. It never leaves out `psm`, `chan`, `gatt=0` or `busy=1`: absent,
+slower. It never leaves out `psm`, `chan`, a `gatt` other than `1`, or `busy=1`: absent,
 they would say something else. The value can be longer than one ATT PDU; the
 server serves long reads (Read Blob) from the requested offset.
 
@@ -299,8 +401,11 @@ without trusting its form:
   are counted after that. A `psm_` list with another number of elements
   than `psm` as it was sent, or with an element that the client cannot
   parse or that is outside the range the key has, is ignored as a whole.
-* `psm` without `chan`, `chan` without `psm` and `chan=0` all mean that
-  the server offers no channel.
+* An element of `chan` or `gatt` that is not a number from 1 to 255 is
+  skipped, and one that repeats another adds nothing. A value of which
+  nothing is left is treated as absent, except `gatt=0`.
+* `psm` without `chan` and `chan` without `psm` mean that the server
+  offers no channel.
 
 Test vectors, the INFO of a Linux and of a macOS server:
 
@@ -309,18 +414,8 @@ name=my-pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0
 name=my-mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0
 ```
 
-What a client that speaks version 1 of the GATT stream makes of `gatt`:
-
-```
-name=a                      : stream, version 1
-name=a;gatt=1               : stream, version 1
-name=a;gatt=2               : stream, version 1
-name=a;gatt=0               : no stream
-name=a;gatt=x               : stream, version 1
-name=a;gatt=                : stream, version 1
-name=a;gatt=-1              : stream, version 1
-name=a;gatt=0;gatt=1        : no stream
-```
+What a client makes of `chan` and `gatt` is among the test vectors of
+[Versions](#versions).
 
 What the lists of an INFO come to, as PSM/receive MTU of the server where
 that is known:
@@ -371,13 +466,12 @@ reply  = "BLSH" version:u8 status:u8 probe_len:u16 options_len:u16 options echo
 option = type:u8 len:u8 value
 ```
 
-- `version`: the client sends the highest version that it and the server
-  both speak, which INFO `chan` tells (1 today). The server speaks every
-  version from 1 to its `chan`; it answers with the lower of the hello's
-  version and its own, and both use it. The ten bytes up to and including
-  `options_len`, the form of the options, and the meaning of the flags, the
-  statuses and the types of the options are the same in every version, so a
-  server can read the hello of a version it does not know. A version can
+- `version`: in the hello, the version the client chose
+  ([Versions](#versions)), 1 today; in the reply, whatever its status, the
+  version of the hello. The ten bytes up to and including `options_len`,
+  the form of the options, and the meaning of the flags, the statuses and
+  the types of the options are the same in every version, so a server can
+  read, and refuse, the hello of a version it does not speak. A version can
   change what follows them, up to the end of the channel.
 - `flags`: what the client understands, see
   [How the protocol is extended](#how-the-protocol-is-extended). All bits
@@ -426,7 +520,7 @@ need not know the status itself:
 | 0 | has its session: the echo follows, then SSH | 0: accepted | |
 | 1 to 63 | a final refusal: it ends the whole connection attempt, on every channel and on the GATT stream, and shows the reason | 1: refused, the general refusal | 2 to 63 |
 | 64 to 127 | this attempt only: the client goes on to its next attempt | 64: not on this channel | 65 to 127 |
-| 128 to 191 | not now: the client ends the whole connection attempt and shows the reason; trying again later may work | 128: busy | 129 to 191 |
+| 128 to 191 | not now: the client ends the whole connection attempt and shows the reason; trying again later may work | 128: busy; 129: the server does not speak the version of the hello | 130 to 191 |
 | 192 to 255 | takes the attempt for failed and goes on to its next attempt | none | all |
 
 A reply with another status than 0 has `probe_len` 0 and no echo; the
@@ -447,8 +541,8 @@ refusal: what such a status means is not said yet.
 A client that got "not now" does not try again by itself: that is for its
 user to decide.
 
-Platform notes: the servers in this repository send the statuses 0 and 1
-only, and their `busy (N sessions)` comes with status 1. Status 128 is
+Platform notes: the servers in this repository send the statuses 0 and 1,
+and 129 to a hello of another version than 1, which no client sends today, and their `busy (N sessions)` comes with status 1. Status 128 is
 there so that a later server can say "busy" in a way that a program can
 tell from a refusal.
 
@@ -461,12 +555,12 @@ What ends an attempt, and what the client does then:
 | The channel does not connect | makes its next attempt |
 | Nothing of the reply or the echo arrives for 3 seconds (`--stall-timeout`): the channel counts as stalled | closes it and makes its next attempt |
 | The handshake as a whole takes more than 30 seconds | closes the channel and makes its next attempt |
-| The reply does not start with `BLSH`, has version 0, a higher version than the hello or one that the client does not speak, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
+| The reply does not start with `BLSH`, has another version than the hello, has options that are too long or cut off, or is accepted with another `probe_len` than the hello's | closes the channel and makes its next attempt |
 | The echo differs from the probe, or the channel closes before the echo is complete | closes the channel and makes its next attempt |
 | The reply has a status from 1 to 63, a refusal | shows the reason, or that none was given, and ends the whole connection attempt: no further attempt, on a channel or on the GATT stream. The server's limit applies to every transport |
 | The reply has a status from 128 to 191, "not now" | shows the reason, or that none was given, in a way that tells it from a refusal, and ends the whole connection attempt in the same way |
 | The reply has a status from 64 to 127 or from 192 to 255 | closes the channel and makes its next attempt |
-| No attempt is left | uses the GATT stream where the platform has one and INFO does not say `gatt=0`; otherwise there is [no transport](#pairs-without-a-common-transport) |
+| No attempt is left | uses the GATT stream where the platform has one and INFO names a version of it that the client speaks; otherwise there is [no transport](#pairs-without-a-common-transport) |
 
 The stall timeout runs from the moment the channel is open and starts
 again with every byte of the reply or the echo. It does not bound a peer
@@ -488,6 +582,9 @@ how far the handshake came:
   decides not to run the session, the server MUST answer with a reply of
   another status than 0 and then close the channel: the client learns
   that the channel works, what to do next, and why.
+* A hello of a version that the server does not speak is valid as far as
+  its header and options go, and gets status 129. What its `probe_len`
+  says does not matter then.
 * A channel whose handshake does not complete is closed without a
   reply. That is a channel that sends something else than a hello: one
   that does not start with `BLSH`, has version 0, has options that are
@@ -536,11 +633,13 @@ the server's reply to it    : 42 4c 53 48 01 00 04 00 00 00   (then the echo)
 a reply with such an option, which the client ignores
                             : 42 4c 53 48 01 00 04 00 03 00 c8 01 78   (then the echo)
 hello of version 2          : 42 4c 53 48 02 00 04 00 00 00 61 62 63 64
-reply of a version 1 server : 42 4c 53 48 01 00 04 00 00 00   (then the echo)
+reply of a server that speaks version 1 only, reason "v1"
+                            : 42 4c 53 48 02 81 00 00 04 00 01 02 76 31
 ```
 
-The last pair shows the server's rule only: a client that follows `chan`
-does not send version 2 to a server that says `chan=1`. After the
+The last pair shows the server's rule: a client that follows `chan` does
+not send version 2 to a server that says `chan=1`, unless the server
+changed after INFO was read. After the
 replies with the statuses 64 and 192 a client makes its next attempt;
 after the one with 128 it ends the connection attempt, as after a
 refusal. The ends of the ranges are the statuses 1, 63, 64, 127, 128,
@@ -639,6 +738,9 @@ change that:
   its receive MTU (a phone, a Mac): every attempt stalls, and nothing is
   left.
 
+A pair without a version in common is another matter, with a message of its
+own ([Versions](#versions)).
+
 A server that serves the GATT stream has neither gap, which is why it
 SHOULD. A client that ends up without a transport MUST say so, in a way
 that differs from a timeout and from a server that was not found: that
@@ -687,7 +789,8 @@ cannot choose.
 | `name=a;psm=192;chan=1;s2c_sdu=small` | N | `192/1024 192/64` |
 | `name=a;psm=192;chan=1;s2c_sdu=22` | N | `192/1024 192/64` |
 | `name=a;psm=128,129;chan=1;psm_mtu=1024,64;dle=2` | S | `128 129` |
-| `name=a;psm=128,129;chan=2` | P | `128 129` |
+| `name=a;psm=128,129;chan=1,2` | P | `128 129` |
+| `name=a;psm=128,129;chan=2` | P | none |
 | `name=a;psm=128,129;chan=0` | P | none |
 | `name=a;psm=128,129` | P | none |
 | `name=a;psm=128;chan=1;psm=129` | P | `128` |
@@ -823,11 +926,10 @@ can be such an error; everything else is ignored then
 1. The client connects, subscribes to TX notifications and sends HELLO on RX
    (sequence 0). The server sends its HELLO on TX once both characteristics are
    in use. Both HELLOs may cross; neither side sends DATA before it has
-   received the peer's HELLO. The client's HELLO has the highest version
-   that both speak, which INFO `gatt` tells (1 today), and the client does
-   not wait for the server's before it sends it. A server that speaks more
-   than one version waits for the client's HELLO and answers in its
-   version.
+   received the peer's HELLO. The client's HELLO has the version it chose
+   ([Versions](#versions)), 1 today, and the client does not wait for the
+   server's before it sends it. A server that speaks more than one version
+   waits for the client's HELLO and answers in its version.
 2. Until the peer's HELLO has arrived, a side accepts only a HELLO or a
    CLOSE (e.g. busy) with sequence number 0 and silently ignores every
    other packet: on a reused connection, frames of the previous session (a
