@@ -768,6 +768,22 @@ async fn session(
     let addr = dev.address();
     let bluez_name = dev.name().await.ok().flatten().unwrap_or_default();
     if args.gatt {
+        // INFO first, over a link of this client: towards a server without
+        // the stream (a Mac) bluetoothd can take minutes to connect, and
+        // there is nothing to connect for.
+        let link = match link {
+            None if !dev.is_connected().await.unwrap_or(false) => {
+                lock.set_connecting();
+                match probe(local, &dev).await {
+                    Ok(found) => Some(found),
+                    Err(e) => {
+                        debug!("{addr}: no INFO before bluetoothd connects: {e}");
+                        None
+                    }
+                }
+            }
+            link => link,
+        };
         if let Some((link, i)) = link {
             let offered = gatt_stream_offered(&i);
             release(&dev, link, lock.last_user()).await;
