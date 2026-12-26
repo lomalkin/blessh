@@ -1109,12 +1109,21 @@ fn transports(info: &str, gatt_only: bool) -> Result<Transports> {
         l2cap: if gatt_only { &[] } else { channel::VERSIONS },
         gatt: protocol::VERSIONS,
     };
-    versions::choose(info, &speaks).map_err(|e| match e {
+    let chosen = versions::choose(info, &speaks).map_err(|e| match e {
         NoTransport::NotOffered if gatt_only && !protocol::info_psms(info).is_empty() => {
             "the server has no GATT stream, only L2CAP channels".into()
         }
-        e => e.to_string().into(),
-    })
+        e => e.to_string(),
+    })?;
+    // `--gatt` leaves the channels aside, but this client has them.
+    crate::cli::advise_update(
+        info,
+        &Speaks {
+            l2cap: channel::VERSIONS,
+            gatt: protocol::VERSIONS,
+        },
+    );
+    Ok(chosen)
 }
 
 /// Opens the first channel that passes the handshake, in the order that

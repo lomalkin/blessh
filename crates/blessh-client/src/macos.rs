@@ -239,7 +239,10 @@ fn channel_version(info: &str) -> io::Result<u8> {
         gatt: &[],
     };
     match versions::choose(info, &speaks) {
-        Ok(Transports { l2cap: Some(v), .. }) => Ok(v),
+        Ok(Transports { l2cap: Some(v), .. }) => {
+            crate::cli::advise_update(info, &speaks);
+            Ok(v)
+        }
         Ok(_) | Err(NoTransport::NotOffered) => Err(io::Error::other(
             "the server offers no L2CAP channel; the GATT stream is not available on macOS yet",
         )),

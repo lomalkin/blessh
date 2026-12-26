@@ -127,6 +127,27 @@ pub fn channel_version(info: &str, client: &[u8]) -> Option<u8> {
     highest_common(&of_channels(info), client)
 }
 
+/// Whether the server speaks a later version than this client of a
+/// transport that the client has. Goes by the numbers alone; a session may
+/// be possible all the same.
+pub fn server_is_newer(info: &str, client: &Speaks) -> bool {
+    [
+        (of_channels(info), client.l2cap),
+        (of_stream(info), client.gatt),
+    ]
+    .iter()
+    .any(|(server, client)| {
+        client
+            .iter()
+            .max()
+            .is_some_and(|ours| server.iter().any(|v| v > ours))
+    })
+}
+
+/// What a client says once when `server_is_newer` and there is a session.
+pub const NEWER_SERVER: &str =
+    "this server also speaks newer versions than this client; consider updating blessh";
+
 /// Why the GATT stream of this server is not there for a client that speaks
 /// `client`: the server has none, or none in a version of the client.
 pub fn no_stream(info: &str, client: &[u8]) -> String {
@@ -255,6 +276,38 @@ mod tests {
         let mixed = message("psm=128;chan=1;gatt=2", &[2], &[1]);
         assert!(mixed.ends_with("this client 1)"), "{mixed}");
         assert_eq!(message("gatt=0", &[1], &[1]), NOTHING_OFFERED);
+    }
+
+    #[test]
+    fn a_newer_server_is_noticed_by_its_versions() {
+        let newer =
+            |info: &str, l2cap: &[u8], gatt: &[u8]| server_is_newer(info, &Speaks { l2cap, gatt });
+        for info in [
+            "psm=128;chan=1,2",
+            "psm=128;chan=2,1;gatt=0",
+            "psm=128;chan=1;gatt=1,2",
+            "psm=128;chan=1,2;gatt=1,3",
+            "psm=128;chan=1,x,,2",
+        ] {
+            assert!(newer(info, &[1], &[1]), "{info}");
+        }
+        for info in [
+            "",
+            "psm=128;chan=1",
+            "psm=128;chan=1;gatt=1",
+            "psm=128;chan=1;gatt=0",
+            "psm=128;chan=1,256,x;gatt=1,300",
+            // No channel is offered.
+            "chan=1,2",
+        ] {
+            assert!(!newer(info, &[1], &[1]), "{info}");
+        }
+        assert!(!newer("psm=128;chan=1,2", &[1, 2], &[1]));
+        // On a transport that this client lacks.
+        assert!(!newer("psm=128;chan=1;gatt=1,2", &[1], &[]));
+        assert!(!newer("psm=128;chan=1,2", &[], &[1]));
+        // An older server is not mentioned.
+        assert!(!newer("psm=128;chan=1", &[1, 2], &[1, 2]));
     }
 
     #[test]

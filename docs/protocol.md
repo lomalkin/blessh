@@ -177,6 +177,13 @@ The client chooses, before it opens anything:
    neither holds, or two transports point to different sides, the client
    calls no side the older one.
 
+When a session is possible and the server names, for a transport that the
+client's platform has, a version above the highest that the client speaks,
+the client SHOULD tell its user, once and before SSH starts, that the server
+speaks newer versions and that an update of the client is worth considering,
+and go on. It goes by the numbers alone. An older server that works is not
+worth a message.
+
 When one transport is used and the other was left out because of its
 version, the client does not say that the server lacks it: when the first
 one fails, it says that there is no version in common for the other. A
