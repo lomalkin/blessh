@@ -42,6 +42,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "info"
+path = "fuzz_targets/info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bridge"
 path = "fuzz_targets/bridge.rs"
 test = false
