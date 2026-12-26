@@ -113,10 +113,10 @@ define_class!(
                 let mtu =
                     unsafe { request.central().maximumUpdateValueLength() }.min(65532) as u16 + 3;
                 let psms: Vec<u16> = psm.into_iter().collect();
-                // CoreBluetooth stalls sending large SDUs to a peer whose
-                // controller has no LE Data Length Extension.
+                // Large SDUs from CoreBluetooth were seen to stall towards
+                // a peer whose controller has no LE Data Length Extension.
                 let hints = protocol::Hints {
-                    small_s2c_sdu: true,
+                    s2c_sdu: Some(protocol::SMALL_MTU),
                     ..Default::default()
                 };
                 // No GATT stream on macOS yet.

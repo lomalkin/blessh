@@ -493,8 +493,11 @@ fn eatt_hint() -> Option<String> {
 /// What the blessh instances of one user share about a device: a lock,
 /// held shared while connected, so that the last one to leave can tell it
 /// is the last (and disconnect a link bluetoothd holds), and the server's
-/// PSM, for an instance that finds the ATT channel taken by another one and
-/// opens its channel over the same link.
+/// INFO, for an instance that finds the ATT channel taken by another one
+/// and opens its channel over the same link: a link has one ATT channel,
+/// which the kernel gives to one socket, so that instance cannot read INFO
+/// itself, neither directly nor through bluetoothd, which has no ATT
+/// channel on such a link.
 struct DeviceLock(Option<std::fs::File>);
 
 impl DeviceLock {
@@ -571,8 +574,8 @@ impl DeviceLock {
             .unwrap_or_default()
     }
 
-    /// What another blessh that uses the device now has written about the
-    /// server's channels, in the form of INFO.
+    /// The server's INFO as another blessh that uses the device now read
+    /// it.
     fn channels(&self) -> Option<String> {
         self.read().filter(|s| !protocol::info_psms(s).is_empty())
     }
@@ -607,10 +610,9 @@ impl DeviceLock {
         }
     }
 
-    /// Writes what `info` says about the server's channels and about the
-    /// attempt to start with.
+    /// Writes what `info` says that holds for every instance on the link.
     fn set_channels(&self, info: &str) {
-        self.write(&shared_channels(info));
+        self.write(&shared_info(info));
     }
 
     /// Notes that this process is about to make the link; the PSM replaces
@@ -673,23 +675,20 @@ async fn connect_through_bluetoothd(dev: &Device) -> Result<()> {
     }
 }
 
-/// With `--device`, the server on that device must still have the name
-/// it was chosen by.
-/// The part of INFO that instances of blessh on one link share: the
-/// channels and what decides the first attempt on them.
-fn shared_channels(info: &str) -> String {
-    let list: Vec<String> = protocol::info_psms(info)
-        .iter()
-        .map(u16::to_string)
+/// The part of INFO that instances of blessh on one link share: all of it
+/// but what belongs to one read (`mtu`) or one moment (`busy`), so that an
+/// instance that cannot read INFO chooses its attempts as the one that
+/// read it does.
+fn shared_info(info: &str) -> String {
+    let pairs: Vec<&str> = info
+        .split(';')
+        .filter(|kv| !matches!(kv.split_once('='), Some(("mtu" | "busy", _)) | None))
         .collect();
-    let small = if protocol::info_small_s2c_sdu(info) {
-        ";s2c_sdu=small"
-    } else {
-        ""
-    };
-    format!("psm={};chan={}{small}", list.join(","), channel::VERSION)
+    pairs.join(";")
 }
 
+/// With `--device`, the server on that device must still have the name
+/// it was chosen by.
 fn check_name(info: &str, args: &ProxyArgs) -> Result<()> {
     if let (Some(device), Some(target)) = (&args.device, &args.target) {
         let n = protocol::info_value(info, "name").unwrap_or_default();
@@ -794,10 +793,8 @@ async fn session(
     if !protocol::info_psms(&channels).is_empty() {
         lock.set_channels(&channels);
         let peer_type = dev.address_type().await?;
-        if let Some((stream, how)) =
-            open_channel(local, hci, addr, peer_type, &channels, args).await?
-        {
-            {
+        match open_channel(local, hci, addr, peer_type, &channels, args).await? {
+            Opened::Channel(stream, how) => {
                 eprintln!("blessh: {name} {addr}: {how}");
                 // The link stays up and the server's bluetoothd keeps
                 // getting answers while the ATT channel is served.
@@ -821,11 +818,7 @@ async fn session(
                 }
                 return code;
             }
-        }
-        if info.as_deref().is_some_and(|i| !protocol::info_gatt(i)) {
-            return Err(
-                "no L2CAP channel of the server works, and it serves no GATT stream".into(),
-            );
+            Opened::None { all_stalled } => no_gatt_stream(&channels, all_stalled)?,
         }
         warn!("no L2CAP channel works; using the GATT stream");
     }
@@ -913,16 +906,12 @@ async fn bluetoothd_session(
     let channels = info.as_deref().unwrap_or_default();
     if !protocol::info_psms(channels).is_empty() && !args.gatt {
         let peer_type = dev.address_type().await?;
-        if let Some((stream, how)) =
-            open_channel(local, hci, addr, peer_type, channels, args).await?
-        {
-            eprintln!("blessh: {name} {addr}: {how}");
-            return relay_channel(stream).await;
-        }
-        if info.as_deref().is_some_and(|i| !protocol::info_gatt(i)) {
-            return Err(
-                "no L2CAP channel of the server works, and it serves no GATT stream".into(),
-            );
+        match open_channel(local, hci, addr, peer_type, channels, args).await? {
+            Opened::Channel(stream, how) => {
+                eprintln!("blessh: {name} {addr}: {how}");
+                return relay_channel(stream).await;
+            }
+            Opened::None { all_stalled } => no_gatt_stream(channels, all_stalled)?,
         }
         warn!("no L2CAP channel works; using the GATT stream");
     }
@@ -1022,12 +1011,32 @@ fn channel_line(send: u16, receive: u16, usual: u16, chosen: Chosen) -> String {
     format!("l2cap, mtu {send}{receiving}{why}")
 }
 
+/// What `open_channel` came to.
+enum Opened {
+    /// A channel that passed the handshake, and its transport line.
+    Channel(bluer::l2cap::Stream, String),
+    /// No channel passed; whether every attempt ended in a stall.
+    None { all_stalled: bool },
+}
+
+/// Ends the connection attempt when no channel works and INFO says that
+/// the server has no GATT stream to fall back to: the pair has no common
+/// transport, which is not a timeout.
+fn no_gatt_stream(info: &str, all_stalled: bool) -> Result<()> {
+    if protocol::info_gatt(info) {
+        return Ok(());
+    }
+    // This client asked for small SDUs itself; its own stack is not one
+    // that was seen to stall.
+    let client = protocol::Client::default();
+    Err(protocol::no_transport(info, all_stalled, "the server has no GATT stream", &client).into())
+}
+
 /// Opens the first channel that passes the handshake, in the order that
 /// `info` and this machine's controller give (docs/protocol.md, "Choosing
 /// the channel"): each of the server's channels with the client's receive
 /// MTU, then each with a small one, or the small one first for a pair
-/// that is known to stall. Returns the channel and its transport line.
-/// None if no channel passes; an error if the server refuses the session.
+/// that is known to stall. An error if the server refuses the session.
 async fn open_channel(
     local: Address,
     hci: Option<u16>,
@@ -1035,19 +1044,28 @@ async fn open_channel(
     peer_type: bluer::AddressType,
     info: &str,
     args: &ProxyArgs,
-) -> Result<Option<(bluer::l2cap::Stream, String)>> {
+) -> Result<Opened> {
     // The controller's answer matters only for a server that says so.
-    let dle = if protocol::info_small_s2c_sdu(info) && args.l2cap_mtu > protocol::SMALL_MTU {
-        data_length_extension(hci).await
-    } else {
-        None
+    let dle = match protocol::info_s2c_sdu(info) {
+        Some(small) if args.l2cap_mtu > small => data_length_extension(hci).await,
+        _ => None,
     };
-    let attempts = protocol::attempts(info, args.l2cap_mtu, dle);
-    let hinted = attempts != protocol::attempts(info, args.l2cap_mtu, None);
+    let client = protocol::Client {
+        receive_mtu: Some(args.l2cap_mtu),
+        dle,
+        stalls: false,
+    };
+    let (attempts, hinted) = protocol::attempts(info, &client);
     let total = attempts.len();
     let mut first_stalled = None;
+    let mut all_stalled = total > 0;
     let _opening = crate::cache::OpenLock::take(&addr.to_string()).await;
-    for (i, (psm, mtu)) in attempts.into_iter().enumerate() {
+    for (i, attempt) in attempts.into_iter().enumerate() {
+        let psm = attempt.psm;
+        let mtu = attempt.receive_mtu.unwrap_or(args.l2cap_mtu);
+        // Small SDUs are slow, and a probe cut into them shows nothing
+        // more than one of them does.
+        let probe = attempt.small.map_or(args.probe, |s| s.min(args.probe));
         let next = if i + 1 < total {
             "trying the next channel"
         } else {
@@ -1061,19 +1079,21 @@ async fn open_channel(
                 Err(e) => {
                     warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}");
                     first_stalled.get_or_insert(false);
+                    all_stalled = false;
                     continue;
                 }
             };
         match channel::client(
             &mut stream,
-            args.probe,
+            probe,
             Duration::from_secs(args.stall_timeout),
+            Duration::from_secs(args.handshake_timeout),
         )
         .await
         {
             Ok(ok) => {
                 debug!(
-                    "channel on PSM {psm} (MTU {mtu}): handshake version {} in {} ms",
+                    "channel on PSM {psm} (MTU {mtu}): handshake version {} in {} ms, probe {probe}",
                     ok.version,
                     ok.elapsed.as_millis()
                 );
@@ -1084,16 +1104,18 @@ async fn open_channel(
                 };
                 let send = stream.as_ref().send_mtu().unwrap_or(0);
                 let line = channel_line(send, mtu, args.l2cap_mtu, chosen);
-                return Ok(Some((stream, line)));
+                return Ok(Opened::Channel(stream, line));
             }
             Err(channel::ClientError::Refused(r)) => return Err(r.into()),
             Err(e) => {
                 warn!("L2CAP channel on PSM {psm} (MTU {mtu}): {e}; {next}");
-                first_stalled.get_or_insert(matches!(e, channel::ClientError::Stalled { .. }));
+                let stalled = matches!(e, channel::ClientError::Stalled { .. });
+                first_stalled.get_or_insert(stalled);
+                all_stalled &= stalled;
             }
         }
     }
-    Ok(None)
+    Ok(Opened::None { all_stalled })
 }
 
 /// Relays stdin/stdout over the L2CAP channel; returns the exit code.
@@ -1152,7 +1174,7 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 mod tests {
     use super::{
         adapter_name, adapter_off, channel_line, eatt_channels, is_candidate, no_adapter,
-        protocol, shared_channels, Chosen,
+        no_gatt_stream, protocol, shared_info, Chosen,
     };
 
     #[test]
@@ -1228,16 +1250,42 @@ mod tests {
     }
 
     #[test]
-    fn instances_on_one_link_share_the_channels_and_the_hint() {
+    fn instances_on_one_link_share_what_info_says_for_all_of_them() {
         assert_eq!(
-            shared_channels("proto=1;name=pi;mtu=517;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"),
-            "psm=128,129;chan=1"
+            shared_info("proto=1;name=pi;mtu=517;busy=1;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"),
+            "proto=1;name=pi;psm=128,129;chan=1;psm_mtu=1024,64;dle=0"
         );
-        let mac = shared_channels("proto=1;name=mac;mtu=515;psm=192;chan=1;s2c_sdu=small;gatt=0");
-        assert_eq!(mac, "psm=192;chan=1;s2c_sdu=small");
+        let info = "proto=1;name=mac;mtu=515;psm=192;chan=1;s2c_sdu=64;gatt=0";
+        let mac = shared_info(info);
+        assert_eq!(mac, "proto=1;name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0");
+        // An instance that joins the link chooses as the one that read
+        // INFO does, and knows as well that there is no GATT stream.
+        let client = protocol::Client {
+            receive_mtu: Some(1024),
+            dle: Some(false),
+            stalls: false,
+        };
         assert_eq!(
-            protocol::attempts(&mac, 1024, Some(false)),
-            vec![(192, 64), (192, 1024)]
+            protocol::attempts(&mac, &client),
+            protocol::attempts(info, &client)
+        );
+        assert!(!protocol::info_gatt(&mac));
+        assert_eq!(shared_info("proto=1;;junk;psm=128"), "proto=1;psm=128");
+    }
+
+    #[test]
+    fn a_server_without_a_gatt_stream_ends_the_attempt_when_no_channel_works() {
+        assert!(no_gatt_stream("proto=1;name=pi;psm=128;chan=1", true).is_ok());
+        let e = no_gatt_stream("proto=1;name=mac;psm=192;chan=1;gatt=0", false).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "no L2CAP channel of the server works, and the server has no GATT stream"
+        );
+        let e = no_gatt_stream("proto=1;psm=192;chan=1;s2c_sdu=64;gatt=0", true).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("every channel stalled, and the server has no GATT stream;"),
+            "{e}"
         );
     }
 

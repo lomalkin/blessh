@@ -101,6 +101,10 @@ struct Args {
     /// Seconds a client has for its channel hello.
     #[arg(long, default_value_t = 10)]
     hello_timeout: u64,
+    /// Seconds a client has for the whole channel handshake, the probe
+    /// included.
+    #[arg(long, default_value_t = channel::HANDSHAKE_SECS)]
+    channel_handshake_timeout: u64,
     /// Advertise as discoverable, so that the server also appears in the
     /// Bluetooth device lists of phones and computers; blessh clients find
     /// it either way.
@@ -690,7 +694,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         let hints = protocol::Hints {
                             psm_mtu: &psm_mtu,
                             no_dle,
-                            small_s2c_sdu: false,
+                            s2c_sdu: None,
                         };
                         let v = protocol::info(&name, req.mtu, busy, &psms, &hints).into_bytes();
                         protocol::read_at(&v, req.offset)
@@ -1378,6 +1382,7 @@ async fn run_l2cap_session(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let addr = peer.addr;
+    let opened = Instant::now();
     let hello = match tokio::time::timeout(
         Duration::from_secs(args.hello_timeout),
         channel::read_hello(&mut stream),
@@ -1440,9 +1445,19 @@ async fn run_l2cap_session(
             return;
         }
     };
-    if let Err(e) = channel::accept(&mut stream, &hello).await {
-        info!("{addr}: session {id}: channel handshake failed: {e}");
-        return;
+    // A client that sends its probe a byte at a time must not hold a
+    // session for ever.
+    let deadline = opened + Duration::from_secs(args.channel_handshake_timeout);
+    match tokio::time::timeout_at(deadline, channel::accept(&mut stream, &hello)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            info!("{addr}: session {id}: channel handshake failed: {e}");
+            return;
+        }
+        Err(_) => {
+            info!("{addr}: session {id}: channel handshake not finished in time");
+            return;
+        }
     }
     info!("{addr}: session {id}: SSH session started");
     let stopping = async {

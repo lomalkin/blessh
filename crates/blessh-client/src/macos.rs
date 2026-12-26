@@ -37,6 +37,16 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// What this client knows about itself when it chooses its attempts:
+/// CoreBluetooth sets the receive MTU and tells nothing about the
+/// controller, and large SDUs from it were seen to stall towards a
+/// controller without LE Data Length Extension.
+const CLIENT: protocol::Client = protocol::Client {
+    receive_mtu: None,
+    dle: None,
+    stalls: true,
+};
+
 pub fn scan(args: ScanArgs) -> i32 {
     match scan_sync(&args) {
         Ok(()) => 0,
@@ -216,7 +226,7 @@ fn open(
     target: Option<String>,
     device: Option<String>,
     scan_timeout: Duration,
-) -> io::Result<(Central, Found, Vec<u16>)> {
+) -> io::Result<(Central, Found, Vec<protocol::Attempt>, String)> {
     let central = bluetooth()?;
     let (found, info) = match &device {
         Some(id) => on_device(&central, id, scan_timeout)?,
@@ -245,16 +255,21 @@ fn open(
         crate::cache::put_device(n, &found.id);
     }
     info!("server info: {}", printable(&info));
-    // CoreBluetooth stalls sending large SDUs to a controller without LE
-    // Data Length Extension: for a server that says it has none, the
-    // channel with the smallest receive MTU comes first.
-    let psms = protocol::channel_order(&info);
-    if psms.is_empty() {
+    // For a server that says its controller has no LE Data Length
+    // Extension, the first channel with a small receive MTU comes first.
+    let (attempts, hinted) = protocol::attempts(&info, &CLIENT);
+    if attempts.is_empty() {
         return Err(io::Error::other(
             "the server offers no L2CAP channel; the GATT stream is not available on macOS yet",
         ));
     }
-    Ok((central, found, psms))
+    if hinted {
+        info!(
+            "starting with the channel on PSM {}: the server's controller has no Data Length Extension",
+            attempts[0].psm
+        );
+    }
+    Ok((central, found, attempts, info))
 }
 
 fn scan_for(central: &Central, target: Option<&str>, scan_timeout: Duration) -> io::Result<Found> {
@@ -301,12 +316,18 @@ fn scan_for(central: &Central, target: Option<&str>, scan_timeout: Duration) -> 
 async fn open_channel(
     mut central: Central,
     found: &Found,
-    psms: &[u16],
+    attempts: &[protocol::Attempt],
+    info: &str,
     args: &ProxyArgs,
 ) -> Result<(Central, L2capStream, u16)> {
     let _opening = crate::cache::OpenLock::take(&found.id).await;
-    for (i, &psm) in psms.iter().enumerate() {
-        let next = if i + 1 < psms.len() {
+    let mut all_stalled = true;
+    for (i, attempt) in attempts.iter().enumerate() {
+        let psm = attempt.psm;
+        // Small SDUs are slow, and a probe cut into them shows nothing
+        // more than one of them does.
+        let probe = attempt.small.map_or(args.probe, |s| s.min(args.probe));
+        let next = if i + 1 < attempts.len() {
             "trying the next channel"
         } else {
             "no channel left"
@@ -322,13 +343,15 @@ async fn open_channel(
             Ok(s) => s,
             Err(e) => {
                 warn!("L2CAP channel on PSM {psm}: {e}; {next}");
+                all_stalled = false;
                 continue;
             }
         };
         match channel::client(
             &mut stream,
-            args.probe,
+            probe,
             Duration::from_secs(args.stall_timeout),
+            Duration::from_secs(args.handshake_timeout),
         )
         .await
         {
@@ -341,13 +364,19 @@ async fn open_channel(
                 return Ok((central, stream, psm));
             }
             Err(channel::ClientError::Refused(r)) => return Err(r.into()),
-            Err(e) => warn!("L2CAP channel on PSM {psm}: {e}; {next}"),
+            Err(e) => {
+                warn!("L2CAP channel on PSM {psm}: {e}; {next}");
+                all_stalled &= matches!(e, channel::ClientError::Stalled { .. });
+            }
         }
     }
-    Err(
-        "no L2CAP channel of the server works, and the GATT stream is not available on macOS yet"
-            .into(),
+    Err(protocol::no_transport(
+        info,
+        all_stalled,
+        "the GATT stream is not available on macOS yet",
+        &CLIENT,
     )
+    .into())
 }
 
 async fn proxy_async(args: ProxyArgs) -> Result<i32> {
@@ -357,9 +386,9 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
     }
     let (target, device) = (args.target.clone(), args.device.clone());
     let scan_timeout = Duration::from_secs(args.scan_timeout);
-    let (central, found, psms) =
+    let (central, found, attempts, info) =
         tokio::task::spawn_blocking(move || open(target, device, scan_timeout)).await??;
-    let (central, stream, psm) = open_channel(central, &found, &psms, &args).await?;
+    let (central, stream, psm) = open_channel(central, &found, &attempts, &info, &args).await?;
     eprintln!(
         "blessh: {} {}: l2cap, psm {psm}",
         found.name().unwrap_or_default(),

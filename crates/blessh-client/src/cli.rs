@@ -108,6 +108,9 @@ pub struct ProxyArgs {
     /// the next one is tried.
     #[arg(long, default_value_t = 3)]
     pub stall_timeout: u64,
+    /// Seconds the handshake of one channel may take as a whole.
+    #[arg(long, default_value_t = blessh_core::channel::HANDSHAKE_SECS, hide = true)]
+    pub handshake_timeout: u64,
     /// GATT stream: receive window granted to the server, in bytes.
     #[arg(long, default_value_t = 32768)]
     pub window: u32,

@@ -66,6 +66,9 @@ pub(crate) struct Args {
 
 /// How long a client has for its channel hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client has for the whole channel handshake, the probe
+/// included.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(channel::HANDSHAKE_SECS);
 /// How long Bluetooth may take to come up and the service to register.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Port of the localhost sshd job.
@@ -333,7 +336,11 @@ async fn run_session(
             return;
         }
     };
-    if let Err(e) = channel::accept(&mut stream, &hello).await {
+    // A client that sends its probe a byte at a time must not hold a
+    // session for ever.
+    let left = HANDSHAKE_TIMEOUT.saturating_sub(started.elapsed());
+    let accepted = tokio::time::timeout(left, channel::accept(&mut stream, &hello)).await;
+    if let Err(e) = accepted.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
         info!("{central}: session {id}: channel handshake failed: {e}");
         count.fetch_sub(1, Ordering::SeqCst);
         return;

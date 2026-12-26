@@ -21,6 +21,9 @@ pub const MAX_PROBE: u16 = 8192;
 /// Probe size clients send: about an SSH key exchange init, the first
 /// large message on a new connection.
 pub const DEFAULT_PROBE: u16 = 2048;
+/// How long a whole handshake may take, on either side: the stall timeout
+/// alone does not bound a peer that keeps sending a byte now and then.
+pub const HANDSHAKE_SECS: u64 = 30;
 /// Largest options block.
 pub const MAX_OPTIONS: u16 = 1024;
 /// Header length of a hello and of a reply.
@@ -135,6 +138,8 @@ pub enum ClientError {
         echoed: usize,
         expected: usize,
     },
+    /// The handshake went on for longer than it may take.
+    TooSlow(Duration),
     /// The server answered with something else than a blessh reply.
     Protocol(String),
     Io(io::Error),
@@ -149,6 +154,9 @@ impl std::fmt::Display for ClientError {
                     f,
                     "channel stalled ({echoed} of {expected} probe bytes came back)"
                 )
+            }
+            Self::TooSlow(d) => {
+                write!(f, "handshake not finished in {} s", d.as_secs())
             }
             Self::Protocol(e) => write!(f, "unexpected answer: {e}"),
             Self::Io(e) => write!(f, "{e}"),
@@ -168,11 +176,12 @@ pub struct Accepted {
 
 /// Client side: sends the hello and the probe, reads the reply and the
 /// echo. `stall` is how long the echo may stop before the channel counts as
-/// stalled.
+/// stalled, `deadline` how long the whole handshake may take.
 pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     probe: u16,
     stall: Duration,
+    deadline: Duration,
 ) -> Result<Accepted, ClientError> {
     let started = std::time::Instant::now();
     let probe = probe.min(MAX_PROBE);
@@ -243,7 +252,10 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
         }
         Ok(reply.version)
     };
-    let (sent, received) = tokio::join!(send, receive);
+    let both = async { tokio::join!(send, receive) };
+    let (sent, received) = tokio::time::timeout(deadline, both)
+        .await
+        .map_err(|_| ClientError::TooSlow(deadline))?;
     let version = received?;
     sent.map_err(ClientError::Io)?;
     Ok(Accepted {
@@ -306,6 +318,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
 mod tests {
     use super::*;
 
+    const LONG: Duration = Duration::from_secs(HANDSHAKE_SECS);
+
     async fn serve(
         mut s: tokio::io::DuplexStream,
         refuse_with: Option<&str>,
@@ -326,7 +340,7 @@ mod tests {
     async fn accepts_and_echoes() {
         let (mut c, s) = tokio::io::duplex(256);
         let server = tokio::spawn(serve(s, None));
-        let ok = client(&mut c, DEFAULT_PROBE, Duration::from_secs(3))
+        let ok = client(&mut c, DEFAULT_PROBE, Duration::from_secs(3), LONG)
             .await
             .unwrap();
         assert_eq!(ok.version, VERSION);
@@ -341,7 +355,7 @@ mod tests {
     async fn reports_refusal() {
         let (mut c, s) = tokio::io::duplex(4096);
         tokio::spawn(serve(s, Some("busy (4 sessions)")));
-        match client(&mut c, 64, Duration::from_secs(3)).await {
+        match client(&mut c, 64, Duration::from_secs(3), LONG).await {
             Err(ClientError::Refused(r)) => assert_eq!(r, "busy (4 sessions)"),
             other => panic!("{other:?}"),
         }
@@ -361,12 +375,62 @@ mod tests {
             s.write_all(&buf).await.unwrap();
             std::future::pending::<()>().await;
         });
-        match client(&mut c, 1000, Duration::from_secs(3)).await {
+        match client(&mut c, 1000, Duration::from_secs(3), LONG).await {
             Err(ClientError::Stalled { echoed, expected }) => {
                 assert_eq!((echoed, expected), (100, 1000))
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_never_stalls_still_ends() {
+        let (mut c, mut s) = tokio::io::duplex(8192);
+        tokio::spawn(async move {
+            let hello = read_hello(&mut s).await.unwrap();
+            s.write_all(&header(1, ACCEPTED, hello.probe, &[]))
+                .await
+                .unwrap();
+            // One byte of the echo every two seconds: never a stall.
+            let mut byte = [0u8; 1];
+            loop {
+                s.read_exact(&mut byte).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                s.write_all(&byte).await.unwrap();
+            }
+        });
+        let started = tokio::time::Instant::now();
+        match client(&mut c, 1000, Duration::from_secs(3), LONG).await {
+            Err(ClientError::TooSlow(d)) => assert_eq!(d, LONG),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(started.elapsed(), LONG);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_needs_no_reason_and_a_reply_may_have_other_options() {
+        let (mut c, mut s) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let _ = read_hello(&mut s).await.unwrap();
+            s.write_all(&header(1, REFUSED, 0, &[])).await.unwrap();
+        });
+        match client(&mut c, 4, Duration::from_secs(3), LONG).await {
+            Err(ClientError::Refused(r)) => assert_eq!(r, "no reason given"),
+            other => panic!("{other:?}"),
+        }
+        let (mut c, mut s) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let hello = read_hello(&mut s).await.unwrap();
+            let opts = encode_options(&vec![(200, b"x".to_vec())]);
+            s.write_all(&header(1, ACCEPTED, hello.probe, &opts))
+                .await
+                .unwrap();
+            let mut probe = [0u8; 4];
+            s.read_exact(&mut probe).await.unwrap();
+            s.write_all(&probe).await.unwrap();
+        });
+        let ok = client(&mut c, 4, Duration::from_secs(3), LONG).await;
+        assert_eq!(ok.unwrap().version, 1);
     }
 
     #[tokio::test]
@@ -377,7 +441,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         assert!(matches!(
-            client(&mut c, 64, Duration::from_secs(3)).await,
+            client(&mut c, 64, Duration::from_secs(3), LONG).await,
             Err(ClientError::Protocol(_))
         ));
     }
@@ -419,6 +483,40 @@ mod tests {
         assert_eq!(
             header(1, REFUSED, 0, &opts),
             hex("42 4c 53 48 01 01 00 00 06 00 01 04 62 75 73 79")
+        );
+        assert_eq!(
+            header(1, REFUSED, 0, &[]),
+            hex("42 4c 53 48 01 01 00 00 00 00")
+        );
+        // An option of a type that is not defined, in a hello and in a reply.
+        let unknown = encode_options(&vec![(200, b"x".to_vec())]);
+        let mut hello = header(1, 0, 4, &unknown);
+        hello.extend_from_slice(b"abcd");
+        assert_eq!(
+            hello,
+            hex("42 4c 53 48 01 00 04 00 03 00 c8 01 78 61 62 63 64")
+        );
+        assert_eq!(
+            header(1, ACCEPTED, 4, &unknown),
+            hex("42 4c 53 48 01 00 04 00 03 00 c8 01 78")
+        );
+    }
+
+    /// A hello of a later version gets the reply of this one.
+    #[tokio::test]
+    async fn the_reply_to_a_later_version_matches_the_protocol_test_vector() {
+        let (mut c, mut s) = tokio::io::duplex(4096);
+        let hello = [
+            0x42, 0x4c, 0x53, 0x48, 0x02, 0, 4, 0, 0, 0, 0x61, 0x62, 0x63, 0x64,
+        ];
+        c.write_all(&hello).await.unwrap();
+        let h = read_hello(&mut s).await.unwrap();
+        accept(&mut s, &h).await.unwrap();
+        let mut reply = [0u8; 14];
+        c.read_exact(&mut reply).await.unwrap();
+        assert_eq!(
+            reply,
+            [0x42, 0x4c, 0x53, 0x48, 0x01, 0, 4, 0, 0, 0, 0x61, 0x62, 0x63, 0x64]
         );
     }
 
