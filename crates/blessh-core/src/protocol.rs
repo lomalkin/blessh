@@ -407,6 +407,17 @@ pub fn info_dle(info: &str) -> bool {
 /// Smallest MTU of an LE credit based channel.
 pub const MIN_MTU: u16 = 23;
 
+/// A receive MTU given on a command line.
+pub fn parse_mtu(s: &str) -> Result<u16, String> {
+    match s.parse() {
+        Ok(mtu) if mtu >= MIN_MTU => Ok(mtu),
+        _ => Err(format!(
+            "{s:?} is not a receive MTU: a number from {MIN_MTU} to {}",
+            u16::MAX
+        )),
+    }
+}
+
 /// A receive MTU of at most this many bytes is a small one: SDUs of this
 /// size were seen to pass where large ones stall. It is the reduced receive
 /// MTU of the clients here, what makes a channel of `psm_mtu` one for a
@@ -779,6 +790,16 @@ mod info_tests {
         };
         let longest = info(&"n".repeat(29), 65535, true, &[65535, 65535], &all);
         assert!(longest.len() + ";gatt=0".len() <= MAX_INFO, "{longest}");
+    }
+
+    #[test]
+    fn receive_mtus_from_a_command_line() {
+        assert_eq!(super::parse_mtu("23"), Ok(23));
+        assert_eq!(super::parse_mtu("65535"), Ok(65535));
+        for bad in ["", "0", "22", "65536", "-1", " 64", "1024,64", "small"] {
+            let e = super::parse_mtu(bad).unwrap_err();
+            assert!(e.contains("from 23 to 65535"), "{bad:?}: {e}");
+        }
     }
 
     #[test]

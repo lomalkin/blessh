@@ -491,8 +491,8 @@ The server listens on LE credit based connection-oriented channels with
 dynamic PSMs (0x80 to 0xFF, assigned at start-up) and security level low:
 the client connects without pairing or encryption. A Linux server offers
 two channels that differ only in the server's receive MTU: 1024 bytes,
-then 64 bytes (`--l2cap-mtu`, `--l2cap-small-mtu`), and says so in INFO
-`psm_mtu`. The second exists for senders that stall on large SDUs
+then 64 bytes (`--l2cap-mtu 1024,64`, one channel for each number), and says
+so in INFO `psm_mtu`. The second exists for senders that stall on large SDUs
 ([Choosing the channel](#choosing-the-channel)); it is slow, so a client
 uses it first only when that section says so, and otherwise when the
 first one fails the handshake. A macOS server cannot choose its MTU and

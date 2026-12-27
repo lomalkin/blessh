@@ -89,15 +89,14 @@ struct Args {
     /// Do not offer an L2CAP channel: clients use the GATT stream only.
     #[arg(long)]
     no_l2cap: bool,
-    /// Receive MTU of the L2CAP channel, in bytes.
-    #[arg(long, default_value_t = 1024)]
-    l2cap_mtu: u16,
-    /// Receive MTU of a second L2CAP channel that clients try when the first
-    /// one stalls (0: no second channel). Small SDUs avoid flow control
-    /// stalls between some stacks on controllers without LE Data Length
-    /// Extension.
-    #[arg(long, default_value_t = 64)]
-    l2cap_small_mtu: u16,
+    /// Receive MTUs of the L2CAP channels, in bytes: one channel for each
+    /// number, in the order clients try them (they need not try more than
+    /// four). It is how much a client sends at a time. One of at most 64 is
+    /// for clients that stall on larger ones when this controller has no LE
+    /// Data Length Extension.
+    #[arg(long, value_name = "MTU[,MTU...]", default_value = "1024,64",
+          value_parser = parse_mtus)]
+    l2cap_mtu: Mtus,
     /// Seconds a client has for its channel hello.
     #[arg(long, default_value_t = 10)]
     hello_timeout: u64,
@@ -110,6 +109,24 @@ struct Args {
     /// it either way.
     #[arg(long)]
     discoverable: bool,
+}
+
+/// The receive MTUs of the L2CAP channels, one for each channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mtus(Vec<u16>);
+
+impl Mtus {
+    /// Whether a channel is there for clients that stall on large SDUs.
+    fn has_small(&self) -> bool {
+        self.0.iter().any(|m| *m <= protocol::SMALL_MTU)
+    }
+}
+
+fn parse_mtus(s: &str) -> Result<Mtus, String> {
+    s.split(',')
+        .map(protocol::parse_mtu)
+        .collect::<Result<_, _>>()
+        .map(Mtus)
 }
 
 /// Sessions in progress over both transports, per client device.
@@ -645,8 +662,15 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     // Channels in the order clients try them.
     let mut listeners: Vec<(StreamListener, u16, u16)> = Vec::new();
     if !args.no_l2cap {
-        let mtus = [args.l2cap_mtu, args.l2cap_small_mtu];
-        for mtu in mtus.into_iter().filter(|m| *m > 0) {
+        if !args.l2cap_mtu.has_small() {
+            warn!(
+                "--l2cap-mtu has no value of at most {}: a client that stalls on larger ones, \
+                 a Mac towards a controller without LE Data Length Extension, has no channel \
+                 that works",
+                protocol::SMALL_MTU
+            );
+        }
+        for &mtu in &args.l2cap_mtu.0 {
             match bluez::l2cap_listen(adapter.address().await?, mtu, 4).await {
                 Ok(l) => {
                     let psm = l.as_ref().local_addr()?.psm;
@@ -1524,6 +1548,43 @@ mod tests {
         // A close without an open leaves nothing behind.
         assert!(s.channel_closed(b));
         assert!(!s.has_channel(b));
+    }
+
+    #[test]
+    fn one_channel_for_each_receive_mtu() {
+        let mtus = |args: &[&str]| {
+            Args::try_parse_from([&["blessh server run"], args].concat()).map(|a| a.l2cap_mtu)
+        };
+        assert_eq!(mtus(&[]).unwrap(), Mtus(vec![1024, 64]));
+        for (list, small, psms) in [
+            ("512", false, &[128][..]),
+            ("64", true, &[128]),
+            ("1024,64", true, &[128, 129]),
+            ("64,1024", true, &[128, 129]),
+            ("1024,128,23", true, &[128, 129, 130]),
+            ("1024,1024,512,256,65", false, &[128, 129, 130, 131, 132]),
+        ] {
+            let m = mtus(&["--l2cap-mtu", list]).unwrap();
+            assert_eq!(m.has_small(), small, "{list}");
+            let hints = protocol::Hints {
+                psm_mtu: &m.0,
+                ..Default::default()
+            };
+            let info = protocol::info("pi", 517, false, psms, &hints);
+            assert!(info.ends_with(&format!(";psm_mtu={list}")), "{info}");
+        }
+        for bad in [
+            "", "0", "22", "1024,", ",64", "1024,,64", "1024,0", "1024 64", "big", "65536",
+        ] {
+            let e = mtus(&["--l2cap-mtu", bad]).unwrap_err().to_string();
+            assert!(e.contains("is not a receive MTU"), "{bad:?}: {e}");
+        }
+        assert!(mtus(&["--l2cap-small-mtu", "64"]).is_err());
+        let e = effective("BLESSH_ARGS=\"--l2cap-mtu 1024,10\"\n").unwrap_err();
+        assert!(
+            e.starts_with("BLESSH_ARGS: ") && e.contains("\"10\""),
+            "{e}"
+        );
     }
 
     #[test]

@@ -51,6 +51,26 @@ another: blessh says why it is off and names the others.
 `BLESSH_PROXY_ARGS` passes options to the proxy, for example `--gatt`;
 `blessh proxy --help` lists them.
 
+### Receive MTU
+
+`--l2cap-mtu` of the proxy sets how many bytes the server may send at a
+time on an L2CAP channel, one number of at least 23, 1024 by default:
+
+```
+BLESSH_PROXY_ARGS="--l2cap-mtu 512" blessh alice@my-pi
+```
+
+* It is about data from the server to the client only. What the client
+  sends is bounded by the server's option of the same name
+  ([linux.md](linux.md#receive-mtus-of-the-l2cap-channels)); neither
+  changes the other.
+* It is the usual size. Where 64 is needed, when the server is a Mac and
+  this machine's controller has no LE Data Length Extension, the client
+  takes it by itself, so there is no reason to change the option in normal
+  use. It helps to find out which size a pair of machines can do.
+* A small number is slow: downloads with 64 ran at about 0.4 KB/s.
+* On macOS it has no effect: the system chooses the size.
+
 ## Lost links
 
 A session lives as long as its Bluetooth link. When the link goes away,
