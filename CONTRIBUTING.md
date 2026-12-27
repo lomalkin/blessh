@@ -81,6 +81,7 @@ A security problem is not reported in a public issue: see
 * A change of behaviour comes with a test, and with the documentation
   that describes it.
 * CI runs on a pull request from a fork after a maintainer starts it.
+* A draft pull request gets no CI run until it is marked ready for review.
   It runs without the repository's secrets, so its macOS build is signed
   ad hoc.
 
