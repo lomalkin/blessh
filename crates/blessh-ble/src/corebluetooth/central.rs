@@ -200,6 +200,7 @@ impl Delegate {
 }
 
 /// A server seen while scanning.
+#[derive(Clone)]
 pub struct Found {
     pub peripheral: Shared<CBPeripheral>,
     /// CoreBluetooth's identifier for the device (macOS shows no addresses).
@@ -380,9 +381,13 @@ impl Central {
     }
 
     /// Scans for servers until `found` accepts one or the timeout passes.
+    /// A `direct` device is connected to meanwhile, without having been
+    /// heard, and is the result if its link comes up first. An attempt that
+    /// is given up is cancelled: CoreBluetooth would go on with it for ever.
     pub fn scan(
         &self,
         timeout: Duration,
+        direct: Option<&Found>,
         mut found: impl FnMut(&Found) -> bool,
     ) -> io::Result<Option<Found>> {
         let uuids = NSArray::from_retained_slice(&[cb_uuid(&SERVICE_UUID)]);
@@ -399,6 +404,10 @@ impl Central {
             self.manager
                 .scanForPeripheralsWithServices_options(Some(&uuids), Some(&options))
         };
+        if let Some(d) = direct {
+            // SAFETY: no preconditions.
+            unsafe { self.manager.connectPeripheral_options(&d.peripheral, None) };
+        }
         let deadline = Instant::now() + timeout;
         let result = loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -427,6 +436,12 @@ impl Central {
                         break Ok(Some(f));
                     }
                 }
+                Ok(Event::Connected(id)) => {
+                    if let Some(d) = direct.filter(|d| d.id == id) {
+                        break Ok(Some(d.clone()));
+                    }
+                }
+                Ok(Event::ConnectFailed(id, e)) => log::debug!("{id}: connect failed: {e}"),
                 Ok(Event::State(s)) if s != CBManagerState::PoweredOn => {
                     break Err(io::Error::other("Bluetooth went away"));
                 }
@@ -439,6 +454,11 @@ impl Central {
         };
         // SAFETY: no preconditions.
         unsafe { self.manager.stopScan() };
+        if let Some(d) = direct {
+            if !matches!(&result, Ok(Some(f)) if f.id == d.id) {
+                self.disconnect(&d.peripheral);
+            }
+        }
         result
     }
 
@@ -447,10 +467,13 @@ impl Central {
         // this struct or the caller's Found).
         let id = peripheral_id(peripheral);
         *self.current.lock().unwrap() = id.clone();
-        unsafe {
-            peripheral.setDelegate(Some(ProtocolObject::from_ref(&*self.delegate.0)));
-            self.manager.connectPeripheral_options(peripheral, None);
+        unsafe { peripheral.setDelegate(Some(ProtocolObject::from_ref(&*self.delegate.0))) };
+        // SAFETY: no preconditions.
+        if unsafe { peripheral.state() } == CBPeripheralState::Connected {
+            return Ok(()); // by the scan
         }
+        // SAFETY: as above.
+        unsafe { self.manager.connectPeripheral_options(peripheral, None) };
         self.wait("connecting", timeout, |ev| match ev {
             Event::Connected(c) if c == id => Some(Ok(())),
             Event::ConnectFailed(c, e) if c == id => {
@@ -458,6 +481,7 @@ impl Central {
             }
             _ => None,
         })
+        .inspect_err(|_| self.disconnect(peripheral))
     }
 
     /// Discovers the blessh service and returns its characteristics by UUID
