@@ -30,7 +30,7 @@ hours and need root, a lot of memory or the bench, so they are not in CI.
 | Check | How |
 |---|---|
 | Both transports over real BlueZ with two virtual controllers: L2CAP sessions, the ssh wrapper, a server picked from blessh's list (`tests/pick-drive.py` presses its key), two sessions on one link, the session limit, link loss, reconnects, the GATT stream with and without write responses (root, `hci_vhci`, `btvirt -l2`: dual-mode controllers, and no BLE MIDI from WirePlumber on them, see the top of the script) | `tests/e2e-vhci.sh` (`SERVER_HCI`/`CLIENT_HCI` when a real adapter holds hci0); again with `DAEMON_USER=nobody` (D-Bus policy) and with a small ATT MTU (`ExchangeMTU = 48`, `Channels = 1` in bluetoothd's configuration) |
-| Undefined behaviour | `cargo +nightly miri test -p blessh-core` (about 40 min) |
+| Undefined behaviour | `MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test -p blessh-core` (about 40 min; one test makes a session id from `/dev/urandom`) |
 | Model checking: no frame of up to 16 bytes makes the decoder panic | `cargo kani -p blessh-core` (about a minute) |
 | AddressSanitizer, LeakSanitizer | `RUSTFLAGS=-Zsanitizer=address cargo +nightly test --target x86_64-unknown-linux-gnu`, and the loopback test with such a build |
 | Fuzzing, up to an hour per target | `cargo +nightly fuzz run --fuzz-dir tests/fuzz <target>`; overnight runs only when asked for |
@@ -78,11 +78,13 @@ The daemon advertises the host name. To change it, set
 `BLESSH_NAME=my-pi` in `/etc/default/blessh` and run
 `sudo systemctl restart blessh-server`.
 
-Android client (ConnectBot BLE, package `io.github.aluminique.connectbot.ble`,
-installs next to a Play Store ConnectBot):
+Android client (ConnectBot blessh, package
+`io.github.lomalkin.connectbot.blessh`, installs next to a Play Store
+ConnectBot):
 
-1. Hosts → **+** → protocol **ble** → **Scan for Bluetooth LE servers**,
-   allow "Nearby devices", pick the server, enter the user name, save.
+1. Hosts → **+** → protocol **blessh** → **Scan for Bluetooth LE servers**,
+   allow "Nearby devices", pick the server, enter the user name, give the
+   host a nickname of its own, save.
 2. Tap the host, compare the fingerprint with the one `blessh server
    enable` printed, log in.
 
