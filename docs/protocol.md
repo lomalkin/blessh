@@ -392,7 +392,7 @@ The keys:
 | `psm` | list: PSMs of the server's L2CAP channels, each from 128 to 255 and none twice, in the default order of the attempts. The list may have any length; a client that needs to tries at least the first four, so a server puts among them every channel that a client may need | the server offers no channel |
 | `chan` | list: every version of blessh's transport over L2CAP that the server speaks (`1` today), each from 1 to 255, in any order: of the handshake and of what follows it on the channel ([Versions](#versions)). Sent with `psm` | no channel |
 | `psm_mtu` | list: the server's receive MTU on each channel, in bytes, each 23 or more; for all channels or not at all | not known |
-| `busy` | flag: `1` while another device holds the GATT stream. Concerns the GATT stream only | `0` |
+| `busy` | flag: `1` while another device than the one that reads [holds the GATT stream](#when-a-device-holds-the-stream). Concerns the GATT stream only | `0` |
 | `gatt` | list: every version of the GATT stream that the server speaks (`1` today), each from 1 to 255, in any order ([Versions](#versions)); or `0` alone when it does not serve the stream (a macOS server) | `1` |
 | `dle` | flag: `0` when the server's controller, the one that carries the link, is known to have no LE Data Length Extension | it has it, or the server cannot tell |
 | `s2c_sdu` | number N of 23 or more, an upper bound: a client whose controller has no LE Data Length Extension should ask this server for SDUs of at most N bytes, because the server's Bluetooth stack is known to stall sending larger ones to such a client ([Choosing the channel](#choosing-the-channel)) | the server's stack does not stall this way, or the server does not say |
@@ -1022,13 +1022,15 @@ can be such an error; everything else is ignored then
    carries raw SSH protocol bytes in both directions.
 4. Either side ends the session with CLOSE. The server then drops the BLE
    connection if the link carries no channel ([Lifetime](#lifetime)); it
-   leaves the client some seconds to disconnect first (blessh: 10). In
-   that time a client MAY start a new session on the same connection
+   leaves the client some seconds to disconnect first (blessh: 10), and the
+   device [holds the stream](#when-a-device-holds-the-stream) until it is
+   gone. In that time a client MAY start a new session on the same connection
    instead, with a new HELLO and sequence numbers that start at 0 again:
    this is the reused connection of step 2; servers before 0.4.0 can drop
    the connection under it. A BLE disconnect without CLOSE ends the session
    as well; the server never resumes a session on a new connection.
-5. A device that subscribes while another one holds the stream gets CLOSE 1,
+5. A device that subscribes while another one
+   [holds the stream](#when-a-device-holds-the-stream) gets CLOSE 1,
    and the server drops its connection if the link carries no channel. Where
    the platform tells devices apart, what a device writes that does not hold
    the stream never touches the session of the one that does.
@@ -1037,15 +1039,54 @@ The server allows the handshake 10 s (default) after the client starts using
 the characteristics, and a client SHOULD wait no longer for the server's
 HELLO.
 
+### When a device holds the stream
+
+One device at a time holds the stream, and INFO MUST have `busy=1` for every
+other device as long as it does. The holder itself does not read `busy=1`:
+what holds the stream is the device, whichever of its programs uses it.
+
+* It begins when nobody holds the stream and the device subscribes to TX or
+  writes to RX, whichever comes first. A HELLO is not needed: a subscriber
+  that has not sent one holds the stream, until the time for the handshake
+  is over and the server has disconnected it.
+* It ends when the device is gone, not when its session is over. The device
+  is gone when its link is down, or when it has unsubscribed from TX and has
+  no session: another device can then start without being touched by what
+  this one does next. A server that is not told of the unsubscribing waits
+  for the link. To unsubscribe during a session ends the session, like the
+  loss of the link.
+* After a session, and after a handshake that failed, the device holds the
+  stream for the seconds it has to disconnect (step 4), and while the server
+  disconnects it after that. In this time it may start its next session.
+  The server MUST limit this time (blessh: 10 s, and the two or three that
+  its disconnect takes). Where it leaves the link up, because the link
+  carries a channel, the device stops holding the stream when the seconds
+  are over.
+* A device that is turned away because another one holds the stream does not
+  hold it at any time, though it may be subscribed until the server has
+  disconnected it. One that is turned away because of the session limit was
+  the first to come: it holds the stream until it is gone.
+
+A client that reads `busy=1` cannot tell a running session from these last
+seconds of one. It stays away in both cases and SHOULD tell its user that
+trying again later may work; the stream can be free a few seconds later. The
+client in this repository ends at once with such a message and does not wait.
+
+Servers before 0.4.0 stop sending `busy=1` when the session ends. A client
+that starts then, while the last one is still subscribed, can fail to start
+or lose its session, for the reasons that follow; trying again later works.
+
 ### Why a turned-away client must not subscribe
 
 A second subscriber can end the first client's session, by mistake or on
 purpose, before the server can turn it away: BlueZ closes another device's
 notification socket when a subscribed device disconnects (5.82 to at least
-5.87), and before 5.69 all devices share one write socket. Hence `busy`, and
-hence the fresh read of it. Two programs on one device share one link, and
-`busy` does not tell them of each other. The L2CAP channel has none of this:
-every channel is its own socket.
+5.87), and before 5.69 all devices share one write and one notification
+socket, so that a second subscriber gets none of its own. Hence `busy`, also
+after a session until the device is gone, and hence the fresh read of it.
+Two programs on one device share one link, and `busy` does not tell them of
+each other. The L2CAP channel has none of this: every channel is its own
+socket.
 
 ### Flow control
 
