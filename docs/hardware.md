@@ -57,6 +57,16 @@ Every Linux machine below was checked as a server and as a client.
 * **Raspberry Pi 5.** As a server it passed every run. As a client its
   link setup failed in a quarter to nearly all of the sessions, where
   other clients reached the same servers without a miss.
+* **Intel Wireless 7265, Bluetooth part** (USB id `8087:0a2a`, in laptops
+  and small PCs of about 2015): the controller can stop taking data while
+  everything still shows it as working. The adapter is on, `blessh server
+  status` has no complaint, other machines see the server, but every
+  connection to and from the machine times out. On the two machines tried
+  it happened within the first few sessions started from them. Switching
+  the adapter off and on (`bluetoothctl power off`, then `power on`) helps
+  until the next time. It comes with the controller's firmware: with the
+  file of today's `linux-firmware` it happened on both machines, with that
+  of 2015 on neither in short tests. Another adapter is the safe way out.
 * **Controllers with extended advertising** (the laptop, the PC and the
   MediaTek board; an adapter that reports a `MaxAdvLen` above 31): the
   server takes one client device at a time, since the kernel does not

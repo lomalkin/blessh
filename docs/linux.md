@@ -258,6 +258,12 @@ running, its adapter is off, blocked or missing, the controller does
 not answer, or sshd is missing or has no configuration it can use. A
 script can act on that.
 
+A controller can also answer and still not work: the link comes up, no
+data gets through, and connections time out. Status cannot see that. It is
+known of the Intel Wireless 7265
+([hardware.md](hardware.md#what-to-know-about-the-devices)); switching the
+adapter off and on helps for a while.
+
 blessh does not reset a controller: that belongs to the system, and to
 whoever looks after its hardware. On the boards tested here a reboot
 brought the controller back, and nothing less did.
