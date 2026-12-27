@@ -17,6 +17,8 @@ mod macos;
 mod pick;
 #[cfg(target_os = "macos")]
 mod responsible;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod search;
 
 use std::{io::IsTerminal, os::unix::process::CommandExt};
 

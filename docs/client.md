@@ -186,8 +186,25 @@ it does not know. Errors and notes go to stderr.
 A server advertises a name that follows host name rules, at most 29 bytes,
 compared without regard to case ([protocol.md](protocol.md#names)).
 Servers derive their default from the host name: the first part, other
-characters replaced by hyphens. If no server has the name given, the error
-lists the names of the servers in range.
+characters replaced by hyphens.
+
+`blessh my-pi` scans for up to 15 seconds and connects to the server with
+that name, or fails; it connects to no other one:
+
+* The name comes in another packet than the rest of the advertisement and
+  can be missed. A server heard without it is connected to only if the
+  system or the client remembers the device under this name.
+* After connecting, the name in the server's INFO must be the one given. If
+  it is not (the device was remembered under a name that another server has
+  now), the client disconnects and scans on.
+* The error lists who is in range, and apart from them the servers whose
+  name was not heard:
+
+```
+blessh: no blessh server named "my-pi" found
+  in range: attic, cellar
+  in range, name not heard: AA:BB:CC:00:00:03 (try again, or connect by address)
+```
 
 ## Transports and fallback
 
@@ -284,6 +301,6 @@ signed ad hoc asks again after an upgrade.
 macOS shows no Bluetooth addresses: `blessh scan` lists CoreBluetooth's
 device identifiers instead, and `blessh user@<name>` selects by advertised
 name. The client remembers which device had each server name
-(`~/.cache/blessh/devices`): if a short scan does not find the name, it
+(`~/.cache/blessh/devices`): if a short scan does not find the server, it
 connects to that device directly, since a server may not advertise right
 after a previous session's link went down.

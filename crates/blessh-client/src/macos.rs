@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blessh_ble::corebluetooth::{
@@ -27,8 +27,9 @@ use blessh_core::{
 use log::{info, warn};
 
 use crate::{
-    cli::{stop_signal, ProxyArgs, ScanArgs},
+    cli::{stop_signal, wanted_name, ProxyArgs, ScanArgs},
     listing::{Printer, Row},
+    search::{check_name, Search},
 };
 
 /// How long Bluetooth may take to come up.
@@ -174,32 +175,67 @@ fn connected_server(central: &Central, target: Option<&str>) -> Option<(Found, S
 }
 
 /// How long the scan looks for a server by name before the client tries
-/// the device it had under that name last time.
+/// the device it had under that name last time without hearing it.
 const QUICK_SCAN: Duration = Duration::from_secs(5);
 
-/// A server found by a short scan or, failing that, the device that had
-/// its name last time, connected without waiting for its advertisement (a
-/// server may not advertise right after a link went down).
-fn known_server(
-    central: &Central,
-    target: Option<&str>,
-    scan_timeout: Duration,
-) -> Option<(Found, String)> {
-    let t = target?;
-    let id = crate::cache::device_of(t)?;
-    if let Ok(found) = scan_for(central, Some(t), QUICK_SCAN.min(scan_timeout)) {
-        return read_info(central, &found).ok().map(|info| (found, info));
+/// The server with a name, connected, and its INFO: one that advertises
+/// the name, or a device that CoreBluetooth or this client remembers under
+/// it while its name is not heard. If a short scan ends with neither, the
+/// device this client had under the name last time is connected to without
+/// waiting for its advertisement (a server may not advertise right after a
+/// link went down). INFO tells whether it is the server; if not, the scan
+/// goes on without that device.
+fn by_name(central: &Central, wanted: &str, scan_timeout: Duration) -> io::Result<(Found, String)> {
+    if let Some(c) = connected_server(central, Some(wanted)) {
+        return Ok(c);
     }
-    let found = central.known(&id)?;
-    match read_info(central, &found) {
-        Ok(info) if protocol::info_name(&info).is_some_and(|n| name::same(n, t)) => {
-            log::debug!("{t}: connected to the known device {id}");
-            Some((found, info))
+    let known = crate::cache::device_of(wanted);
+    let mut unheard = known.clone();
+    let mut search = Search::new(wanted);
+    // Only scanning uses this time up, not a server that was the wrong one.
+    let mut left = scan_timeout;
+    loop {
+        let short = unheard.is_some();
+        let start = Instant::now();
+        let heard = central.scan(if short { QUICK_SCAN.min(left) } else { left }, |f| {
+            let remembered = known.as_ref() == Some(&f.id)
+                || f.gap_name.as_deref().is_some_and(|n| name::same(n, wanted));
+            search.hears(&f.id, f.local_name.as_deref(), remembered)
+        })?;
+        left = left.saturating_sub(start.elapsed());
+        let in_range = heard.is_some();
+        if let Some(f) = heard.as_ref().filter(|f| f.local_name.is_none()) {
+            log::debug!(
+                "{}: CoreBluetooth has the name {:?}, the devices file {known:?}",
+                f.id,
+                f.gap_name
+            );
         }
-        Ok(_) => None,
-        Err(e) => {
-            log::debug!("{t}: known device {id}: {e}");
-            None
+        let direct = unheard.take().filter(|_| !in_range);
+        if let Some(id) = &direct {
+            log::debug!("{wanted}: not heard, trying the known device {id}");
+        }
+        let Some(found) = heard.or_else(|| direct.and_then(|id| central.known(&id))) else {
+            if left.is_zero() {
+                return Err(io::Error::other(search.not_found()));
+            }
+            continue;
+        };
+        match read_info(central, &found) {
+            Ok(info) => match check_name(&info, &found.id, Some(wanted)) {
+                // Not heard at all: only its INFO can say who it is.
+                Ok(()) if in_range || protocol::info_name(&info).is_some() => {
+                    return Ok((found, info));
+                }
+                Ok(()) => log::debug!("{wanted}: known device {} has no name", found.id),
+                Err(other) => {
+                    log::debug!("{other}; scanning on");
+                    central.disconnect(&found.peripheral);
+                    search.is_other(&other.id, &other.name);
+                }
+            },
+            Err(e) if short => log::debug!("{wanted}: device {}: {e}", found.id),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -260,25 +296,21 @@ fn open(
     let central = bluetooth()?;
     let (found, info) = match &device {
         Some(id) => on_device(&central, id, scan_timeout)?,
-        None => match connected_server(&central, target.as_deref()) {
-            Some(c) => c,
-            None => match known_server(&central, target.as_deref(), scan_timeout) {
-                Some(k) => k,
+        None => match (wanted_name(target.as_deref()), target.as_deref()) {
+            (Some(name), _) => by_name(&central, name, scan_timeout)?,
+            (None, id) => match connected_server(&central, id) {
+                Some(c) => c,
                 None => {
-                    let found = scan_for(&central, target.as_deref(), scan_timeout)?;
+                    let found = scan_for(&central, id, scan_timeout)?;
                     let info = read_info(&central, &found)?;
                     (found, info)
                 }
             },
         },
     };
-    if let (Some(id), Some(t)) = (&device, &target) {
-        if let Some(n) = protocol::info_name(&info).filter(|n| !name::same(n, t)) {
-            central.disconnect(&found.peripheral);
-            return Err(io::Error::other(format!(
-                "{id} is now the server {n:?}, not {t:?}"
-            )));
-        }
+    if let Err(other) = check_name(&info, &found.id, wanted_name(target.as_deref())) {
+        central.disconnect(&found.peripheral);
+        return Err(io::Error::other(other));
     }
     if let Some(n) = protocol::info_name(&info) {
         crate::cache::put_device(n, &found.id);
@@ -303,41 +335,19 @@ fn open(
     Ok((central, found, offer))
 }
 
-fn scan_for(central: &Central, target: Option<&str>, scan_timeout: Duration) -> io::Result<Found> {
-    // Servers in range by identifier, with the best name known so far.
-    let mut seen: Vec<(String, String)> = Vec::new();
+/// The server on a device, or the first one heard.
+fn scan_for(central: &Central, id: Option<&str>, scan_timeout: Duration) -> io::Result<Found> {
+    let mut search = id.map(Search::new);
     central
         .scan(scan_timeout, |f| {
-            let n = f.name().unwrap_or_default().to_owned();
-            match seen.iter_mut().find(|(id, _)| *id == f.id) {
-                Some(e) if f.local_name.is_some() => e.1 = n,
-                Some(_) => {}
-                None => seen.push((f.id.clone(), n)),
+            if let Some(s) = &mut search {
+                s.hears(&f.id, f.local_name.as_deref(), false);
             }
-            // Only the advertised name counts: the cached one may be stale.
-            match target {
-                None => true,
-                Some(t) => {
-                    f.id.eq_ignore_ascii_case(t)
-                        || f.local_name.as_deref().is_some_and(|n| name::same(n, t))
-                }
-            }
+            id.map_or(true, |id| f.id.eq_ignore_ascii_case(id))
         })?
         .ok_or_else(|| {
-            let what = match target {
-                Some(t) => format!("no blessh server named {t:?} found"),
-                None => "no blessh server found".into(),
-            };
-            let names: Vec<String> = seen
-                .iter()
-                .filter(|(_, n)| !n.is_empty())
-                .map(|(_, n)| printable(n))
-                .collect();
-            if names.is_empty() {
-                io::Error::other(what)
-            } else {
-                io::Error::other(format!("{what}; servers in range: {}", names.join(", ")))
-            }
+            let none = "no blessh server found".to_owned();
+            io::Error::other(search.map_or(none, |s| s.not_found()))
         })
 }
 

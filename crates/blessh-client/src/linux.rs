@@ -35,8 +35,9 @@ use futures::StreamExt;
 use log::{debug, info, warn};
 
 use crate::{
-    cli::{stop_signal, ProxyArgs, ScanArgs},
+    cli::{stop_signal, wanted_name, ProxyArgs, ScanArgs},
     listing::{Printer, Row},
+    search::{check_name, OtherServer, Search},
 };
 
 /// How long making the LE link may take (the device must be advertising).
@@ -50,9 +51,6 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long another blessh may take to learn the PSM of a server it is
 /// connecting to.
 const PSM_WAIT: Duration = Duration::from_secs(5);
-/// How long the scan matches names only before it asks servers whose
-/// name does not match for their INFO.
-const PROBE_AFTER: Duration = Duration::from_secs(4);
 /// How long `--keep-link` keeps the link up after the session.
 const KEEP_LINK: Duration = Duration::from_secs(5);
 
@@ -149,9 +147,8 @@ fn adapter_off(name: &str, hint: &str, others: &[String]) -> String {
 
 async fn scan_async(args: ScanArgs) -> Result<i32> {
     let adapter = adapter(args.adapter.as_deref()).await?;
-    let local = adapter.address().await?;
     let mut printer = Printer::new(args.format);
-    find(&adapter, local, None, args.duration(), Some(&mut printer)).await?;
+    find(&adapter, None, args.duration(), Some(&mut printer)).await?;
     Ok(0)
 }
 
@@ -169,14 +166,6 @@ impl PacketTx for RequestTx {
             .await
             .map_err(std::io::Error::other)
     }
-}
-
-/// A server the scan found.
-struct Found {
-    dev: Device,
-    /// The link and INFO when the server was identified by the name in its
-    /// INFO rather than by the name bluetoothd shows.
-    link: Option<(AttLink, String)>,
 }
 
 /// How many times making the LE link is tried: connection setup fails now
@@ -212,27 +201,30 @@ async fn probe(
     }
 }
 
-/// Finds the server: by address or advertised name, or the first one seen
-/// when `target` is None. With `list`, prints every server instead, once
-/// its name and signal strength are known (servers whose name never came
-/// at the end).
+/// Finds the server: by address or name, or the first one heard when
+/// nothing is searched for; None when the time is over. With `list`, prints
+/// every server instead, once its name and signal strength are known
+/// (servers whose name never came at the end).
 ///
-/// bluetoothd may show a device under another name than the one it
-/// advertises (its GAP device name, read once over some connection), so a
-/// server whose name does not match is asked for its INFO.
+/// The name is the one bluetoothd has for the device, which it does not say
+/// the source of: the one the server advertises, once that was heard, or
+/// one from before (the GAP device name, read once over some connection, or
+/// the name another server had at this address). INFO tells after the link
+/// is made.
 async fn find(
     adapter: &Adapter,
-    local: Address,
-    target: Option<&str>,
+    mut search: Option<&mut Search>,
     timeout: Duration,
     mut list: Option<&mut Printer>,
-) -> Result<Option<Found>> {
+) -> Result<Option<Device>> {
+    let target = search.as_ref().map(|s| s.wanted().to_owned());
+    let target = target.as_deref();
     if let Some(addr) = target.and_then(|t| t.parse::<Address>().ok()) {
         if let Ok(dev) = adapter.device(addr) {
             if dev.is_connected().await.unwrap_or(false)
                 || dev.uuids().await.ok().flatten().is_some()
             {
-                return Ok(Some(Found { dev, link: None }));
+                return Ok(Some(dev));
             }
         }
     }
@@ -260,22 +252,14 @@ async fn find(
     let mut listed: HashSet<Address> = HashSet::new();
     // Servers listed without a name if none comes before the scan ends.
     let mut unnamed: Vec<(Address, i16)> = Vec::new();
-    let mut probed: HashSet<Address> = HashSet::new();
-    // Servers in range with their names, for the error message.
-    let mut seen: Vec<(Address, String)> = Vec::new();
-    let probe_from = tokio::time::Instant::now() + PROBE_AFTER;
     let mut recheck = tokio::time::interval(Duration::from_millis(500));
     loop {
         tokio::select! {
             _ = &mut deadline => {
-                match (target, list) {
-                    (_, Some(printer)) => {
-                        for (addr, rssi) in unnamed {
-                            printer.row(&Row::new("", rssi, &addr.to_string()));
-                        }
+                if let Some(printer) = list {
+                    for (addr, rssi) in unnamed {
+                        printer.row(&Row::new("", rssi, &addr.to_string()));
                     }
-                    (Some(t), None) => return Err(not_found(t, &seen).into()),
-                    (None, None) => {}
                 }
                 return Ok(None);
             }
@@ -297,9 +281,6 @@ async fn find(
                 }
             }
         }
-        // Names first: a server is asked for its INFO only when none
-        // matches by name for a while.
-        let probing = tokio::time::Instant::now() >= probe_from;
         for addr in candidates.clone() {
             let dev = adapter.device(addr)?;
             let target_addr = target.is_some_and(|t| t.eq_ignore_ascii_case(&addr.to_string()));
@@ -328,9 +309,6 @@ async fn find(
             if !is_candidate(advertises, heard, target_addr, named) {
                 continue;
             }
-            if !seen.iter().any(|(a, _)| *a == addr) {
-                seen.push((addr, name.clone()));
-            }
             if let Some(printer) = list.as_deref_mut() {
                 // A device bluetoothd knows but did not hear in this scan
                 // has no RSSI.
@@ -346,33 +324,14 @@ async fn find(
                 }
                 continue;
             }
-            match target {
-                None => return Ok(Some(Found { dev, link: None })),
-                Some(t) if target_addr || name::same(t, &name) || name::same(t, &alias) => {
-                    return Ok(Some(Found { dev, link: None }))
-                }
-                Some(t) if probing && probed.insert(addr) => {
-                    match probe(local, &dev, || !others_use(addr)).await {
-                        Ok((link, info))
-                            if protocol::info_name(&info).is_some_and(|n| name::same(n, t)) =>
-                        {
-                            return Ok(Some(Found {
-                                dev,
-                                link: Some((link, info)),
-                            }))
-                        }
-                        Ok((link, info)) => {
-                            release(&dev, link, !others_use(addr)).await;
-                            let real = protocol::info_name(&info).unwrap_or_default();
-                            debug!("{addr} ({name:?}) is {real:?}, not {t:?}");
-                            if let Some((_, n)) = seen.iter_mut().find(|(a, _)| *a == addr) {
-                                *n = real.to_owned();
-                            }
-                        }
-                        Err(e) => debug!("{addr} ({name:?}): {e}"),
-                    }
-                }
-                _ => {}
+            // An alias somebody gave the device counts as its name.
+            let name = target.filter(|t| name::same(t, &alias)).unwrap_or(&name);
+            let found = match search.as_deref_mut() {
+                Some(s) => s.hears(&addr.to_string(), Some(name), false) || target_addr,
+                None => true,
+            };
+            if found {
+                return Ok(Some(dev));
             }
         }
     }
@@ -409,23 +368,6 @@ async fn start_discovery(adapter: &Adapter) -> bluer::Result<Option<Discovery>> 
             debug!("bluetoothd did not start discovery in time");
             Ok(None)
         }
-    }
-}
-
-/// Why no server matched `target`, naming those that were in range.
-fn not_found(target: &str, seen: &[(Address, String)]) -> String {
-    let seen: Vec<&str> = seen
-        .iter()
-        .map(|(_, n)| n.as_str())
-        .filter(|n| !n.is_empty())
-        .collect();
-    if seen.is_empty() {
-        format!("no blessh server named {target:?} found")
-    } else {
-        format!(
-            "no blessh server named {target:?} found; servers in range: {}",
-            seen.join(", ")
-        )
     }
 }
 
@@ -715,44 +657,56 @@ fn shared_info(info: &str) -> String {
         .collect()
 }
 
-/// With `--device`, the server on that device must still have the name
-/// it was chosen by.
-fn check_name(info: &str, args: &ProxyArgs) -> Result<()> {
-    if let (Some(device), Some(target)) = (&args.device, &args.target) {
-        if let Some(n) = protocol::info_name(info).filter(|n| !name::same(n, target)) {
-            return Err(format!("{device} is now the server {n:?}, not {target:?}").into());
-        }
-    }
-    Ok(())
-}
-
 async fn proxy_async(args: ProxyArgs) -> Result<i32> {
     crate::cache::remove_channels();
     let adapter = adapter(args.adapter.as_deref()).await?;
     let local = adapter.address().await?;
     let hci = blessh_ble::hci::index(adapter.name());
-    let Some(found) = find(
-        &adapter,
-        local,
-        args.device.as_deref().or(args.target.as_deref()),
-        Duration::from_secs(args.scan_timeout),
-        None,
-    )
-    .await?
-    else {
-        return Err("no blessh server found".into());
-    };
-    let dev = found.dev.clone();
+    let device = args.device.as_deref();
+    let mut search = device.or(args.target.as_deref()).map(Search::new);
+    // Only scanning uses this time up, not a server that was the wrong one.
+    let mut left = Duration::from_secs(args.scan_timeout);
+    loop {
+        let start = tokio::time::Instant::now();
+        let Some(dev) = find(&adapter, search.as_mut(), left, None).await? else {
+            let none = "no blessh server found".to_owned();
+            return Err(search.map_or(none, |s| s.not_found()).into());
+        };
+        left = left.saturating_sub(start.elapsed());
+        let e = match on_device(local, hci, &dev, &args).await {
+            Err(e) => e,
+            ended => return ended,
+        };
+        // A device that was found by name and is another server: the scan
+        // goes on without it.
+        match (&mut search, e.downcast::<OtherServer>()) {
+            (Some(s), Ok(other)) if device.is_none() => {
+                debug!("{other}; scanning on");
+                s.is_other(&other.id, &other.name);
+            }
+            (_, Ok(other)) => return Err(other),
+            (_, Err(e)) => return Err(e),
+        }
+    }
+}
+
+/// Connects to the server on a device, runs the session and takes down the
+/// link that this client made.
+async fn on_device(
+    local: Address,
+    hci: Option<u16>,
+    dev: &Device,
+    args: &ProxyArgs,
+) -> Result<i32> {
     let addr = dev.address();
     // A link that is up before this client makes one, and that no other
     // blessh shares, belongs to someone else: the peer connected to this
     // machine's own server, or another program. Taking it down on the way
     // out would end their sessions.
-    let foreign =
-        found.link.is_none() && dev.is_connected().await.unwrap_or(false) && !others_use(addr);
+    let foreign = dev.is_connected().await.unwrap_or(false) && !others_use(addr);
     let lock = DeviceLock::shared(addr).await;
     info!("connecting to {addr}");
-    let result = session(local, hci, found, &args, &lock, foreign).await;
+    let result = session(local, hci, dev, args, &lock, foreign).await;
     if args.keep_link {
         tokio::time::sleep(KEEP_LINK).await;
     } else if lock.last_user() && !foreign && dev.is_connected().await.unwrap_or(false) {
@@ -768,69 +722,58 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
 async fn session(
     local: Address,
     hci: Option<u16>,
-    found: Found,
+    dev: &Device,
     args: &ProxyArgs,
     lock: &DeviceLock,
     foreign: bool,
 ) -> Result<i32> {
-    let Found { dev, link } = found;
     let addr = dev.address();
+    let wanted = wanted_name(args.target.as_deref());
     let bluez_name = dev.name().await.ok().flatten().unwrap_or_default();
     if args.gatt {
         // INFO first, over a link of this client: towards a server without
         // the stream (a Mac) bluetoothd can take minutes to connect, and
         // there is nothing to connect for.
-        let link = match link {
-            None if !dev.is_connected().await.unwrap_or(false) => {
-                lock.set_connecting();
-                match probe(local, &dev, || lock.last_user()).await {
-                    Ok(found) => Some(found),
-                    Err(e) => {
-                        lock.reshare();
-                        debug!("{addr}: no INFO before bluetoothd connects: {e}");
-                        None
-                    }
-                }
-            }
-            link => link,
-        };
-        if let Some((link, i)) = link {
-            let offered = transports(&i, true);
-            release(&dev, link, lock.last_user()).await;
-            lock.reshare();
-            offered?;
-        }
-        return bluetoothd_session(local, hci, &dev, args, &bluez_name, None, true).await;
-    }
-    let (link, info, shared) = match link {
-        Some((link, info)) => (Some(link), Some(info), None),
-        None => {
-            // EBUSY: this machine already has an ATT channel to the server.
-            // Another blessh made the link and shares its PSM (or is still
-            // making it), or a link that is going down still holds it, or
-            // bluetoothd does.
+        if !dev.is_connected().await.unwrap_or(false) {
             lock.set_connecting();
-            let start = tokio::time::Instant::now();
-            loop {
-                match probe(local, &dev, || !foreign && lock.last_user()).await {
-                    Ok((link, info)) => break (Some(link), Some(info), None),
-                    Err(e) if is_busy(e.as_ref()) => {}
-                    Err(e) => return Err(format!("{addr}: {e}").into()),
+            match probe(local, dev, || lock.last_user()).await {
+                Ok((link, i)) => {
+                    let right = check_name(&i, &addr.to_string(), wanted);
+                    let offered = transports(&i, true);
+                    release(dev, link, lock.last_user()).await;
+                    lock.reshare();
+                    right?;
+                    offered?;
                 }
-                if let Some(c) = lock.channels() {
-                    debug!("{addr}: the link is shared, channels from another blessh: {c}");
-                    break (None, None, Some(c));
+                Err(e) => {
+                    lock.reshare();
+                    debug!("{addr}: no INFO before bluetoothd connects: {e}");
                 }
-                let waited = start.elapsed();
-                if waited > PSM_WAIT && !(lock.connecting() && waited < LINK_TIMEOUT + ATT_TIMEOUT)
-                {
-                    debug!("{addr}: bluetoothd holds the link");
-                    return bluetoothd_session(local, hci, &dev, args, &bluez_name, None, false)
-                        .await;
-                }
-                tokio::time::sleep(Duration::from_millis(300)).await;
             }
         }
+        return bluetoothd_session(local, hci, dev, args, &bluez_name, None, true).await;
+    }
+    // EBUSY: this machine already has an ATT channel to the server. Another
+    // blessh made the link and shares its PSM (or is still making it), or a
+    // link that is going down still holds it, or bluetoothd does.
+    lock.set_connecting();
+    let start = tokio::time::Instant::now();
+    let (link, info, shared) = loop {
+        match probe(local, dev, || !foreign && lock.last_user()).await {
+            Ok((link, info)) => break (Some(link), Some(info), None),
+            Err(e) if is_busy(e.as_ref()) => {}
+            Err(e) => return Err(format!("{addr}: {e}").into()),
+        }
+        if let Some(c) = lock.channels() {
+            debug!("{addr}: the link is shared, channels from another blessh: {c}");
+            break (None, None, Some(c));
+        }
+        let waited = start.elapsed();
+        if waited > PSM_WAIT && !(lock.connecting() && waited < LINK_TIMEOUT + ATT_TIMEOUT) {
+            debug!("{addr}: bluetoothd holds the link");
+            return bluetoothd_session(local, hci, dev, args, &bluez_name, None, false).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
     };
     let name = info
         .as_deref()
@@ -842,21 +785,11 @@ async fn session(
     // What is known about the server's channels: its INFO, or what the
     // blessh that read it shares.
     let channels = info.clone().or(shared).unwrap_or_default();
-    let ended = match info.as_deref().map_or(Ok(()), |i| check_name(i, args)) {
+    let ended = match check_name(&channels, &addr.to_string(), wanted) {
         Ok(()) => {
-            channel_session(
-                local,
-                hci,
-                &dev,
-                link.as_ref(),
-                &channels,
-                &name,
-                args,
-                lock,
-            )
-            .await
+            channel_session(local, hci, dev, link.as_ref(), &channels, &name, args, lock).await
         }
-        Err(e) => Err(e),
+        Err(e) => Err(e.into()),
     };
     // However that ended, this is the one place that gives the link up. The
     // GATT stream needs bluetoothd's GATT client, so the link must then be
@@ -864,7 +797,7 @@ async fn session(
     let go_on = matches!(ended, Ok(None));
     if let Some(l) = link {
         let disconnect = !foreign && (go_on || !args.keep_link) && lock.last_user();
-        release(&dev, l, disconnect).await;
+        release(dev, l, disconnect).await;
     }
     if let Some(code) = ended? {
         return Ok(code);
@@ -876,7 +809,7 @@ async fn session(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    bluetoothd_session(local, hci, &dev, args, &name, info, true).await
+    bluetoothd_session(local, hci, dev, args, &name, info, true).await
 }
 
 /// The session over an L2CAP channel of a server whose INFO is known, on the
@@ -1000,6 +933,11 @@ async fn bluetoothd_session(
         }
     };
     let channels = info.as_deref().unwrap_or_default();
+    check_name(
+        channels,
+        &addr.to_string(),
+        wanted_name(args.target.as_deref()),
+    )?;
     let usable = transports(channels, gatt_only)?;
     if let Some(version) = usable.l2cap {
         let peer_type = dev.address_type().await?;

@@ -208,6 +208,18 @@ fn is_address(target: &str) -> bool {
             .all(|o| o.len() == 2 && o.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// Whether the target is CoreBluetooth's identifier of a device, a UUID;
+/// longer than any server name.
+fn is_identifier(target: &str) -> bool {
+    let groups: Vec<usize> = target.split('-').map(str::len).collect();
+    groups == [8, 4, 4, 4, 12] && target.bytes().all(|c| c == b'-' || c.is_ascii_hexdigit())
+}
+
+/// The name the server must have: the target, unless that is a device.
+pub fn wanted_name(target: Option<&str>) -> Option<&str> {
+    target.filter(|t| !is_address(t) && !is_identifier(t))
+}
+
 /// Name under which ssh stores the server's host key: the advertised name
 /// or the address, so that it does not depend on the user name or on the
 /// way the server was selected.
@@ -382,6 +394,21 @@ mod tests {
         for bad in ["22", "0", "1024,64", "big"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_name_is_wanted_unless_a_device_is_given() {
+        for name in ["my-pi", "my-pi.", "deadbeef", "a-b-c-d-e"] {
+            assert_eq!(wanted_name(Some(name)), Some(name));
+        }
+        for device in [
+            "AA:BB:CC:dd:ee:ff",
+            "5bf49971-fdc4-b2cd-b17c-4da2874bd0c2",
+            "5BF49971-FDC4-B2CD-B17C-4DA2874BD0C2",
+        ] {
+            assert_eq!(wanted_name(Some(device)), None);
+        }
+        assert_eq!(wanted_name(None), None);
     }
 
     #[test]

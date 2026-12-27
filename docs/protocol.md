@@ -288,10 +288,9 @@ its name as its platform lets it. A client compares the advertised name
 with the wanted one as [Names](#names) says. A server can be heard without
 its name or with the beginning of it only (a shortened local name), or the
 client's system can show it under another one; a client MAY then connect
-to servers that advertise the service and take the name from INFO, as the
-Linux client does. Names are not unique: of two servers with one name a
-client takes the first it finds, and the address tells two honest servers
-apart.
+to servers that advertise the service and take the name from INFO. Names
+are not unique: of two servers with one name a client takes the first it
+finds, and the address tells two honest servers apart.
 
 A client looks the host key up, and pins it, under what its user asked
 for: the name the user gave or picked, or the address or identifier when
