@@ -103,8 +103,12 @@ pub struct ProxyArgs {
     /// Use the GATT stream even if the server offers an L2CAP channel.
     #[arg(long)]
     pub gatt: bool,
-    /// Receive MTU of the L2CAP channel, in bytes.
-    #[arg(long, default_value_t = 1024)]
+    /// Usual receive MTU of this client on an L2CAP channel, in bytes: how
+    /// much the server sends at a time. Smaller ones are tried by
+    /// themselves where they are needed. No effect on macOS, where the
+    /// system chooses.
+    #[arg(long, value_name = "MTU", default_value_t = 1024,
+          value_parser = blessh_core::protocol::parse_mtu)]
     pub l2cap_mtu: u16,
     /// Bytes the server echoes at the start of a channel, to see that the
     /// channel carries data both ways.
@@ -363,6 +367,22 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_receive_mtu_is_one_number() {
+        #[derive(Debug, Parser)]
+        struct Proxy {
+            #[command(flatten)]
+            args: ProxyArgs,
+        }
+        let parse = |v: &str| Proxy::try_parse_from(["proxy", "pi", "--l2cap-mtu", v]);
+        let default = Proxy::try_parse_from(["proxy", "pi"]).unwrap();
+        assert_eq!(default.args.l2cap_mtu, 1024);
+        assert_eq!(parse("64").unwrap().args.l2cap_mtu, 64);
+        for bad in ["22", "0", "1024,64", "big"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn an_update_is_advised_once() {

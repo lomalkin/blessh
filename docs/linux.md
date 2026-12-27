@@ -76,6 +76,32 @@ The package makes the file at the first installation and does not touch
 it again, so an upgrade never asks about it. The variables of the
 installed version, with their defaults, are in `/usr/share/blessh/default`.
 
+### Receive MTUs of the L2CAP channels
+
+`--l2cap-mtu` in `BLESSH_ARGS` sets how many bytes a client may send at a
+time, for every L2CAP channel the server offers: one channel for each
+number, in the order clients try them. The default is
+
+```
+BLESSH_ARGS="--l2cap-mtu 1024,64"
+```
+
+* It is about data from the client to the server only. What the server
+  sends is bounded by the client's own option of the same name
+  ([client.md](client.md#receive-mtu)); neither changes the other.
+* The channel with 64 is for clients that stall on larger pieces: a Mac
+  towards a controller without LE Data Length Extension, such as that of a
+  Raspberry Pi Zero 2 W. Without a number of at most 64 such a client is
+  left with the slower GATT stream or with nothing, and the server warns
+  about it in its log.
+* A small number is slow: with 64, uploads from a Mac to a Pi Zero 2 W ran
+  at about 1 KB/s. Clients start with the small channel only when they know
+  that they need it.
+* There is no reason to change it in normal use; it helps to find out which
+  size a pair of machines can do. `--l2cap-mtu 1024` alone means one
+  channel. A number is at least 23; clients need not try more than the
+  first four channels. `BLESSH_L2CAP=no` turns the channels off.
+
 ## Visibility
 
 The server advertises without the discoverable flags, so the Bluetooth
