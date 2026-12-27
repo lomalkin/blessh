@@ -28,7 +28,7 @@ use blessh_core::{
 use clap::Parser;
 use log::{error, info, warn};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::TcpStream,
     sync::{mpsc, oneshot, watch},
 };
@@ -66,6 +66,9 @@ pub(crate) struct Args {
 
 /// How long a client has for its channel hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client has for the whole channel handshake, the probe
+/// included.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(channel::HANDSHAKE_SECS);
 /// How long Bluetooth may take to come up and the service to register.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Port of the localhost sshd job.
@@ -289,30 +292,29 @@ async fn run_session(
     let id = session::new_id();
     let started = Instant::now();
     info!("{central}: session {id}: client connected (l2cap)");
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, channel::read_hello(&mut stream)).await {
-        Ok(Ok(h)) => h,
-        Ok(Err(e)) => {
+    let hello = match channel::read_hello_within(&mut stream, HELLO_TIMEOUT).await {
+        Ok(h) => h,
+        Err(e) => {
             info!("{central}: session {id}: no blessh hello: {e}");
             return;
         }
-        Err(_) => {
-            info!("{central}: session {id}: no hello in time");
-            return;
-        }
     };
+    if !hello.is_spoken() {
+        info!(
+            "{central}: session {id}: refused, the client chose version {} of the channel",
+            hello.version
+        );
+        let _ = channel::refuse_version(&mut stream, &hello).await;
+        return;
+    }
     if count.fetch_add(1, Ordering::SeqCst) >= args.max_sessions {
         count.fetch_sub(1, Ordering::SeqCst);
         info!(
             "{central}: session {id}: refused, {} sessions in progress",
             args.max_sessions
         );
-        let _ = channel::refuse(
-            &mut stream,
-            &hello,
-            &format!("busy ({} sessions)", args.max_sessions),
-        )
-        .await;
-        let _ = stream.shutdown().await;
+        let reason = format!("busy ({} sessions)", args.max_sessions);
+        let _ = channel::refuse(&mut stream, &hello, channel::BUSY, &reason).await;
         return;
     }
     let (local, _child) = match local_end(&args, &format!("{central}: session {id}")).await {
@@ -327,13 +329,13 @@ async fn run_session(
                 "{central}: session {id}: cannot reach sshd on 127.0.0.1 port {}: {e}",
                 args.sshd_port
             );
-            let _ = channel::refuse(&mut stream, &hello, reason).await;
-            let _ = stream.shutdown().await;
             count.fetch_sub(1, Ordering::SeqCst);
+            let _ = channel::refuse(&mut stream, &hello, channel::REFUSED, reason).await;
             return;
         }
     };
-    if let Err(e) = channel::accept(&mut stream, &hello).await {
+    let deadline = (started + HANDSHAKE_TIMEOUT).into();
+    if let Err(e) = channel::accept_until(&mut stream, &hello, deadline).await {
         info!("{central}: session {id}: channel handshake failed: {e}");
         count.fetch_sub(1, Ordering::SeqCst);
         return;
@@ -342,7 +344,7 @@ async fn run_session(
     let stopping = async {
         let _ = shutdown.wait_for(|s| *s).await;
     };
-    let result = relay::run(stream, local, corebluetooth::is_link_end, stopping).await;
+    let result = relay::serve(stream, local, corebluetooth::is_link_end, stopping).await;
     let (end, from_client, to_client) = match &result {
         Ok(o) => (
             match &o.end {

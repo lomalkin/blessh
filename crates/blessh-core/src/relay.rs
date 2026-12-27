@@ -4,9 +4,15 @@
 //! SSH, so there is no framing of our own; what the relay adds is bounded
 //! buffering and a clear account of how the session ended.
 
-use std::{collections::VecDeque, future::Future, io};
+use std::{collections::VecDeque, future::Future, io, time::Duration};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::channel::{wait_closed, CLOSE_WAIT};
+
+/// How long a server goes on sending what sshd left behind while the client
+/// takes none of it.
+const LEFTOVER_LIMIT: Duration = Duration::from_secs(30);
 
 /// Bytes read from one side and not yet written to the other.
 const BUFFER: usize = 16384;
@@ -62,6 +68,39 @@ where
     L: AsyncRead + AsyncWrite,
     C: Future<Output = ()>,
 {
+    relay(peer, local, is_peer_end, cancel, false).await
+}
+
+/// `run` for a server: when sshd has ended, what it wrote last reaches the
+/// client. The client gets `CLOSE_WAIT` to close the channel itself, since
+/// a close can overtake the data before it, and one that takes no more data
+/// is not waited for longer than `LEFTOVER_LIMIT`.
+pub async fn serve<P, L, C>(
+    peer: P,
+    local: L,
+    is_peer_end: impl Fn(&io::Error) -> bool,
+    cancel: C,
+) -> io::Result<Outcome>
+where
+    P: AsyncRead + AsyncWrite,
+    L: AsyncRead + AsyncWrite,
+    C: Future<Output = ()>,
+{
+    relay(peer, local, is_peer_end, cancel, true).await
+}
+
+async fn relay<P, L, C>(
+    peer: P,
+    local: L,
+    is_peer_end: impl Fn(&io::Error) -> bool,
+    cancel: C,
+    server: bool,
+) -> io::Result<Outcome>
+where
+    P: AsyncRead + AsyncWrite,
+    L: AsyncRead + AsyncWrite,
+    C: Future<Output = ()>,
+{
     let (mut pr, mut pw) = tokio::io::split(peer);
     let (mut lr, mut lw) = tokio::io::split(local);
     tokio::pin!(cancel);
@@ -71,6 +110,8 @@ where
     let mut lbuf = vec![0u8; 4096];
     let (mut from_peer, mut sent) = (0u64, 0u64);
     let mut local_done = false;
+    // When the peer last took data, or the local side ended.
+    let mut progress = tokio::time::Instant::now();
     let outcome = |end, from_peer, to_peer| Outcome {
         end,
         from_peer,
@@ -82,6 +123,12 @@ where
         if local_done && to_peer.is_empty() {
             let _ = pw.flush().await;
             let _ = lw.flush().await;
+            if server {
+                tokio::select! {
+                    _ = wait_closed(&mut pr, CLOSE_WAIT) => {}
+                    _ = &mut cancel => {}
+                }
+            }
             return Ok(outcome(End::Local, from_peer, sent));
         }
         tokio::select! {
@@ -90,12 +137,16 @@ where
                 let _ = lw.flush().await;
                 return Ok(outcome(End::Cancelled, from_peer, sent));
             }
+            _ = tokio::time::sleep_until(progress + LEFTOVER_LIMIT), if server && local_done => {
+                return Ok(outcome(End::Local, from_peer, sent));
+            }
             // Single writes keep the branches cancel safe.
             r = pw.write(head(&to_peer, MAX_PEER_WRITE)), if !to_peer.is_empty() => {
                 match r {
                     Ok(n) if n > 0 => {
                         to_peer.drain(..n);
                         sent += n as u64;
+                        progress = tokio::time::Instant::now();
                     }
                     Ok(_) => return Ok(outcome(End::Peer(None), from_peer, sent)),
                     Err(e) if is_peer_end(&e) => return Ok(outcome(End::Peer(Some(e)), from_peer, sent)),
@@ -108,7 +159,10 @@ where
                         to_local.drain(..n);
                         from_peer += n as u64;
                     }
-                    _ => local_done = true,
+                    _ => {
+                        local_done = true;
+                        progress = tokio::time::Instant::now();
+                    }
                 }
             }
             r = pr.read(&mut pbuf), if to_local.len() < BUFFER => {
@@ -128,7 +182,10 @@ where
             r = lr.read(&mut lbuf), if !local_done && to_peer.len() < BUFFER => {
                 match r {
                     Ok(n) if n > 0 => to_peer.extend(&lbuf[..n]),
-                    _ => local_done = true,
+                    _ => {
+                        local_done = true;
+                        progress = tokio::time::Instant::now();
+                    }
                 }
             }
         }
@@ -168,6 +225,49 @@ mod tests {
         assert!(matches!(out.end, End::Local));
         assert_eq!(out.from_peer, sent.len() as u64);
         assert_eq!(out.to_peer, sent.len() as u64);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_lets_the_client_close_after_the_last_output() {
+        for client_closes in [true, false] {
+            let (peer_a, mut peer_b) = tokio::io::duplex(1024);
+            let (local_a, mut local_b) = tokio::io::duplex(1024);
+            let relay = tokio::spawn(serve(peer_a, local_a, fault, std::future::pending()));
+            local_b.write_all(b"last words").await.unwrap();
+            drop(local_b);
+            let mut got = [0u8; 10];
+            peer_b.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"last words");
+            // The channel is still there: the server has not closed it yet.
+            let started = tokio::time::Instant::now();
+            assert!(!relay.is_finished());
+            if client_closes {
+                drop(peer_b);
+                assert!(matches!(relay.await.unwrap().unwrap().end, End::Local));
+                assert_eq!(started.elapsed(), Duration::ZERO);
+            } else {
+                assert_eq!(peer_b.read(&mut got).await.unwrap(), 0);
+                assert_eq!(started.elapsed(), CLOSE_WAIT);
+                assert!(matches!(relay.await.unwrap().unwrap().end, End::Local));
+            }
+        }
+    }
+
+    /// A client that takes nothing does not hold a session whose sshd has
+    /// ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_does_not_wait_for_ever_with_the_last_output() {
+        let (peer_a, _peer_b) = tokio::io::duplex(4);
+        let (local_a, mut local_b) = tokio::io::duplex(1024);
+        local_b.write_all(b"last words").await.unwrap();
+        drop(local_b);
+        let started = tokio::time::Instant::now();
+        let out = serve(peer_a, local_a, fault, std::future::pending())
+            .await
+            .unwrap();
+        assert!(matches!(out.end, End::Local));
+        assert_eq!(out.to_peer, 4);
+        assert_eq!(started.elapsed(), LEFTOVER_LIMIT);
     }
 
     /// Records the size of every write and passes the bytes on.

@@ -1,12 +1,13 @@
-//! One question to a Bluetooth controller, past BlueZ and the kernel's
-//! bookkeeping: its version (HCI Read Local Version Information), over a
-//! raw HCI socket. What the kernel and bluetoothd report about an adapter
-//! (powered, its address) comes from their memory; a controller that has
-//! stopped answering still looks fine there. This command reaches the
-//! controller itself.
+//! Questions to a Bluetooth controller, past BlueZ and the kernel's
+//! bookkeeping, over a raw HCI socket: its version (HCI Read Local Version
+//! Information) and whether it has the LE Data Length Extension (HCI Read
+//! Local Supported Commands). What the kernel and bluetoothd report about
+//! an adapter (powered, its address) comes from their memory; a controller
+//! that has stopped answering still looks fine there. These commands reach
+//! the controller itself.
 //!
-//! The kernel lets any user send it: it is on the short list of commands
-//! that only read. Nothing in the controller changes.
+//! The kernel lets any user send them: they are on the short list of
+//! commands that only read. Nothing in the controller changes.
 
 use std::{
     io,
@@ -22,6 +23,10 @@ const HCI_EVENT_PKT: u8 = 0x04;
 const EVT_CMD_COMPLETE: u8 = 0x0e;
 /// OGF 0x04 (informational parameters), OCF 0x0001.
 const READ_LOCAL_VERSION: u16 = 0x1001;
+/// OGF 0x04, OCF 0x0002.
+const READ_LOCAL_SUPPORTED_COMMANDS: u16 = 0x1002;
+/// LE Set Data Length in the supported commands: octet 33, bit 6.
+const LE_SET_DATA_LENGTH: (usize, u8) = (33, 1 << 6);
 
 #[repr(C)]
 struct SockaddrHci {
@@ -67,12 +72,13 @@ impl Version {
 }
 
 /// The answer in an HCI packet, if the packet is the Command Complete of
-/// Read Local Version Information: the version, or the controller's error.
-fn parse(packet: &[u8]) -> Option<io::Result<Version>> {
+/// the command `opcode`: its return parameters after the status, or the
+/// controller's error.
+fn parse(packet: &[u8], opcode: u16) -> Option<io::Result<&[u8]>> {
     let [HCI_EVENT_PKT, EVT_CMD_COMPLETE, _len, _ncmd, lo, hi, status, rest @ ..] = packet else {
         return None;
     };
-    if u16::from_le_bytes([*lo, *hi]) != READ_LOCAL_VERSION {
+    if u16::from_le_bytes([*lo, *hi]) != opcode {
         return None;
     }
     if *status != 0 {
@@ -80,19 +86,44 @@ fn parse(packet: &[u8]) -> Option<io::Result<Version>> {
             "the controller answered with HCI status 0x{status:02x}"
         ))));
     }
-    let [hci_version, r0, r1, lmp_version, m0, m1, s0, s1, ..] = rest else {
-        return Some(Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "short answer from the controller",
-        )));
+    Some(Ok(rest))
+}
+
+fn short_answer() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "short answer from the controller",
+    )
+}
+
+/// The version in the return parameters of Read Local Version Information.
+fn version(answer: &[u8]) -> io::Result<Version> {
+    let [hci_version, r0, r1, lmp_version, m0, m1, s0, s1, ..] = answer else {
+        return Err(short_answer());
     };
-    Some(Ok(Version {
+    Ok(Version {
         hci_version: *hci_version,
         hci_revision: u16::from_le_bytes([*r0, *r1]),
         lmp_version: *lmp_version,
         manufacturer: u16::from_le_bytes([*m0, *m1]),
         lmp_subversion: u16::from_le_bytes([*s0, *s1]),
-    }))
+    })
+}
+
+/// Whether the return parameters of Read Local Supported Commands list LE
+/// Set Data Length.
+fn data_length_extension(answer: &[u8]) -> io::Result<bool> {
+    let (octet, bit) = LE_SET_DATA_LENGTH;
+    answer
+        .get(octet)
+        .map(|o| o & bit != 0)
+        .ok_or_else(short_answer)
+}
+
+/// The number in an adapter's name (0 for hci0), which names it on the
+/// HCI socket.
+pub fn index(name: &str) -> Option<u16> {
+    name.strip_prefix("hci")?.parse().ok()
 }
 
 fn last_error() -> io::Error {
@@ -103,6 +134,26 @@ fn last_error() -> io::Error {
 /// waits up to `timeout` for the answer. `ErrorKind::TimedOut` means the
 /// controller did not answer.
 pub fn read_local_version(dev: u16, timeout: Duration) -> io::Result<Version> {
+    version(&command(dev, READ_LOCAL_VERSION, timeout)?)
+}
+
+/// Asks the controller of adapter `dev` whether it has the LE Data Length
+/// Extension, with the same wait and errors as `read_local_version`.
+///
+/// The LE features would say it directly (bit 5), but the kernel refuses
+/// LE Read Local Supported Features to a user without privileges. The
+/// supported commands it lets anybody read, and a controller with the
+/// extension has to list its commands there: LE Set Data Length, which
+/// decides here, and with it LE Read and Write Suggested Default Data
+/// Length and LE Read Maximum Data Length.
+pub fn has_data_length_extension(dev: u16, timeout: Duration) -> io::Result<bool> {
+    data_length_extension(&command(dev, READ_LOCAL_SUPPORTED_COMMANDS, timeout)?)
+}
+
+/// Sends the command `opcode`, which takes no parameters, to the
+/// controller of adapter `dev` and waits up to `timeout` for its return
+/// parameters.
+fn command(dev: u16, opcode: u16, timeout: Duration) -> io::Result<Vec<u8>> {
     // SAFETY: a new socket; its descriptor is owned from here on.
     let fd = unsafe {
         let fd = libc::socket(
@@ -147,7 +198,7 @@ pub fn read_local_version(dev: u16, timeout: Duration) -> io::Result<Version> {
             return Err(last_error());
         }
     }
-    let [lo, hi] = READ_LOCAL_VERSION.to_le_bytes();
+    let [lo, hi] = opcode.to_le_bytes();
     let command = [HCI_COMMAND_PKT, lo, hi, 0];
     // SAFETY: writes from a buffer of its length.
     if unsafe { libc::write(fd.as_raw_fd(), command.as_ptr().cast(), command.len()) } < 0 {
@@ -182,8 +233,8 @@ pub fn read_local_version(dev: u16, timeout: Duration) -> io::Result<Version> {
         if n < 0 {
             return Err(last_error());
         }
-        if let Some(answer) = parse(&buf[..n as usize]) {
-            return answer;
+        if let Some(answer) = parse(&buf[..n as usize], opcode) {
+            return answer.map(<[u8]>::to_vec);
         }
     }
 }
@@ -192,6 +243,10 @@ pub fn read_local_version(dev: u16, timeout: Duration) -> io::Result<Version> {
 mod tests {
     use super::*;
 
+    fn version_in(packet: &[u8]) -> Option<io::Result<Version>> {
+        parse(packet, READ_LOCAL_VERSION).map(|a| a.and_then(version))
+    }
+
     #[test]
     fn answers() {
         // Bluetooth 5.4 from a Realtek controller, as a bench adapter sent it.
@@ -199,7 +254,7 @@ mod tests {
             0x04, 0x0e, 0x0c, 0x02, 0x01, 0x10, 0x00, 0x0d, 0x0e, 0x00, 0x0d, 0x5d, 0x00, 0x61,
             0x87,
         ];
-        let v = parse(&ok).unwrap().unwrap();
+        let v = version_in(&ok).unwrap().unwrap();
         assert_eq!(
             v,
             Version {
@@ -212,15 +267,15 @@ mod tests {
         );
         assert_eq!(v.bluetooth(), Some("5.4"));
         // The Command Complete of another command, another event, noise.
-        assert!(parse(&[0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00]).is_none());
-        assert!(parse(&[0x04, 0x0f, 0x04, 0x00, 0x01, 0x01, 0x10]).is_none());
-        assert!(parse(&[]).is_none());
+        assert!(version_in(&[0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00]).is_none());
+        assert!(version_in(&[0x04, 0x0f, 0x04, 0x00, 0x01, 0x01, 0x10]).is_none());
+        assert!(version_in(&[]).is_none());
         // An error status, a truncated answer.
-        assert!(parse(&[0x04, 0x0e, 0x04, 0x01, 0x01, 0x10, 0x0c])
+        assert!(version_in(&[0x04, 0x0e, 0x04, 0x01, 0x01, 0x10, 0x0c])
             .unwrap()
             .is_err());
         assert!(
-            parse(&[0x04, 0x0e, 0x06, 0x01, 0x01, 0x10, 0x00, 0x0d, 0x0e])
+            version_in(&[0x04, 0x0e, 0x06, 0x01, 0x01, 0x10, 0x00, 0x0d, 0x0e])
                 .unwrap()
                 .is_err()
         );
@@ -232,5 +287,59 @@ mod tests {
             .bluetooth(),
             None
         );
+    }
+
+    /// The Command Complete of Read Local Supported Commands with the 64
+    /// octets given in hex.
+    fn supported_commands(octets: &str) -> Vec<u8> {
+        let mut packet = vec![0x04, 0x0e, 0x44, 0x01, 0x02, 0x10, 0x00];
+        packet.extend(
+            (0..octets.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&octets[i..i + 2], 16).expect("hex")),
+        );
+        assert_eq!(packet.len(), 7 + 64);
+        packet
+    }
+
+    fn extension_in(packet: &[u8]) -> Option<io::Result<bool>> {
+        parse(packet, READ_LOCAL_SUPPORTED_COMMANDS).map(|a| a.and_then(data_length_extension))
+    }
+
+    #[test]
+    fn data_length_extension_from_supported_commands() {
+        // Answers of real controllers, whose LE features agreed (bit 5).
+        // Bluetooth 5.4, with the extension.
+        let with = supported_commands(
+            "fffffb03ccffffff3ffffc9ff30fe8fe3ff78fff1c00000061f7ffff7f200000\
+             fec0f9ffffffffe7ffebffffff1d000000000000000000000000000000000000",
+        );
+        assert!(extension_in(&with).unwrap().unwrap());
+        // Bluetooth 5.0, with the extension.
+        let with = supported_commands(
+            "ffffff03ccffefffffffec1ff20fe8fe3ff78fff1c00040061f7ffff7ff8ffff\
+             ffff070800000000000800000000000000000000000000000000000000000000",
+        );
+        assert!(extension_in(&with).unwrap().unwrap());
+        // Bluetooth 4.2, without it.
+        let without = supported_commands(
+            "ffffff03ccffefffffffec1ff20fe8fe3ff78fff1c00040061f7ffff7fe0ffff\
+             ff3f000000008000000800000000000000000000000000000000000000000000",
+        );
+        assert!(!extension_in(&without).unwrap().unwrap());
+        // The answer to another command, an error status, a truncated answer.
+        assert!(extension_in(&[0x04, 0x0e, 0x04, 0x01, 0x01, 0x10, 0x00]).is_none());
+        assert!(extension_in(&[0x04, 0x0e, 0x04, 0x01, 0x02, 0x10, 0x01])
+            .unwrap()
+            .is_err());
+        assert!(extension_in(&with[..7 + 33]).unwrap().is_err());
+    }
+
+    #[test]
+    fn adapter_index() {
+        assert_eq!(index("hci0"), Some(0));
+        assert_eq!(index("hci12"), Some(12));
+        assert_eq!(index("hci"), None);
+        assert_eq!(index("usb0"), None);
     }
 }

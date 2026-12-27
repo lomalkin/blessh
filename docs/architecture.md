@@ -134,8 +134,9 @@ feature works unchanged.
 * One session per L2CAP channel; one at a time over the GATT stream.
 * `--max-sessions` (default 4) bounds all sessions together; the session
   socket's `MaxConnections` must allow as many. A channel opened beyond
-  the limit is refused in the channel handshake (`busy (4 sessions)`,
-  which the client prints) and closed. A GATT client beyond the limit gets
+  the limit is turned away in the channel handshake (status "busy", `busy
+  (4 sessions)`, which the client prints) and closed. A GATT
+  client beyond the limit gets
   CLOSE 1.
 * The server does not end a link on its own while it carries a session.
   Thirty seconds after the last channel of a link closes, the server

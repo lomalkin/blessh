@@ -182,10 +182,24 @@ identifier and the channel's PSM: `blessh: my-pi 8089ab2c-…: l2cap, psm
 128`.
 
 A server can offer several L2CAP channels. `blessh` checks each with a
-short handshake before SSH starts, falls back to the next one (and to the
-GATT stream) when a channel stalls, and remembers in `~/.cache/blessh/`
-which one worked for each server. Several sessions to one server share its
-BLE link; the last `blessh` to exit disconnects it.
+short handshake before SSH starts and falls back to the next one (and to
+the GATT stream) when a channel stalls. Which one it starts with it
+decides at every session from the server's INFO and, on Linux, from what
+its own controller answers
+([protocol.md](protocol.md#choosing-the-channel)); it does not remember
+which one worked. When the channel is not the usual first one, the line
+says why: `l2cap, mtu 1251, receive mtu 64 (this controller has no Data
+Length Extension)` when the client asked the server for small packets
+from the start, `l2cap, mtu 64 (fallback: the first attempt stalled)`
+when it got there after a stall. On macOS it is `l2cap, psm 129 (the
+server's controller has no Data Length Extension)`. Such a session is slow
+with bulk data.
+When no channel works and there is no GATT stream to fall back to,
+`blessh` says so and names what the server's INFO tells about it (`every
+channel stalled, and the server has no GATT stream; …`): that pair has no
+common transport ([protocol.md](protocol.md#pairs-without-a-common-transport)).
+Several sessions to one server share its BLE link; the last `blessh` to
+exit disconnects it.
 
 ## Known limits
 

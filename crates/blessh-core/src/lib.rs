@@ -9,6 +9,7 @@ pub mod name;
 pub mod protocol;
 pub mod relay;
 pub mod session;
+pub mod versions;
 
 /// The version every command prints, with the commit it was built from:
 /// `0.3.1 (cd16946)`, or `0.3.1~ci45 (c7b971c)` for a package built between

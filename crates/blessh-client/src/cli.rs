@@ -11,8 +11,14 @@
 //! advertises or its Bluetooth address, and the rest is passed to the
 //! system ssh together with a ProxyCommand that runs `blessh proxy`.
 
-use std::{future::Future, os::unix::process::CommandExt, process::Command};
+use std::{
+    future::Future,
+    os::unix::process::CommandExt,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
+use blessh_core::versions::{self, Speaks};
 use clap::{Args, Parser};
 
 use crate::listing::Format;
@@ -108,6 +114,9 @@ pub struct ProxyArgs {
     /// the next one is tried.
     #[arg(long, default_value_t = 3)]
     pub stall_timeout: u64,
+    /// Seconds the handshake of one channel may take as a whole.
+    #[arg(long, default_value_t = blessh_core::channel::HANDSHAKE_SECS, hide = true)]
+    pub handshake_timeout: u64,
     /// GATT stream: receive window granted to the server, in bytes.
     #[arg(long, default_value_t = 32768)]
     pub window: u32,
@@ -226,6 +235,23 @@ fn sets_option(args: &[String], name: &str) -> bool {
     })
 }
 
+/// Whether to tell the user that the server is the newer side: when it is,
+/// and once in this process, which is one session. INFO is read more than
+/// once on the way to it.
+fn advises_update(info: &str, speaks: &Speaks, said: &AtomicBool) -> bool {
+    versions::server_is_newer(info, speaks) && !said.swap(true, Ordering::Relaxed)
+}
+
+/// Tells the user, once and before SSH starts, that the server speaks a
+/// newer version than this client. For a server that a session is possible
+/// with: without one, the error says what to update.
+pub fn advise_update(info: &str, speaks: &Speaks) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if advises_update(info, speaks, &SAID) {
+        eprintln!("blessh: {}", versions::NEWER_SERVER);
+    }
+}
+
 /// Resolves when ssh ends its ProxyCommand (SIGHUP or SIGTERM).
 pub fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
@@ -337,6 +363,18 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_is_advised_once() {
+        let speaks = Speaks {
+            l2cap: &[1],
+            gatt: &[1],
+        };
+        let said = AtomicBool::new(false);
+        assert!(!advises_update("psm=128;chan=1", &speaks, &said));
+        assert!(advises_update("psm=128;chan=1,2", &speaks, &said));
+        assert!(!advises_update("psm=128;chan=1,2", &speaks, &said));
+    }
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()

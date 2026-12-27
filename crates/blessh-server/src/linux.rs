@@ -101,6 +101,10 @@ struct Args {
     /// Seconds a client has for its channel hello.
     #[arg(long, default_value_t = 10)]
     hello_timeout: u64,
+    /// Seconds a client has for the whole channel handshake, the probe
+    /// included.
+    #[arg(long, default_value_t = channel::HANDSHAKE_SECS)]
+    channel_handshake_timeout: u64,
     /// Advertise as discoverable, so that the server also appears in the
     /// Bluetooth device lists of phones and computers; blessh clients find
     /// it either way.
@@ -134,6 +138,28 @@ impl Sessions {
     fn devices(&self) -> Vec<Address> {
         self.per_device.keys().copied().collect()
     }
+
+    /// Whether the device has an L2CAP channel open. The server does not
+    /// disconnect such a link (docs/protocol.md, "Lifetime").
+    fn has_channel(&self, addr: Address) -> bool {
+        self.channels.contains_key(&addr)
+    }
+
+    fn channel_opened(&mut self, addr: Address) {
+        *self.channels.entry(addr).or_default() += 1;
+    }
+
+    /// Returns true when the channel was the last one of the device.
+    fn channel_closed(&mut self, addr: Address) -> bool {
+        let n = self.channels.entry(addr).or_default();
+        *n = n.saturating_sub(1);
+        let last = *n == 0;
+        if last {
+            self.channels.remove(&addr);
+        }
+        self.last_activity.insert(addr, Instant::now());
+        last
+    }
 }
 
 /// Counts an L2CAP channel from accept to close. When the last channel of
@@ -158,7 +184,7 @@ impl ChannelGuard {
         adapter: &Adapter,
         shutdown: &watch::Receiver<bool>,
     ) -> Self {
-        *sessions.lock().unwrap().channels.entry(addr).or_default() += 1;
+        sessions.lock().unwrap().channel_opened(addr);
         Self {
             sessions: sessions.clone(),
             addr,
@@ -171,17 +197,7 @@ impl ChannelGuard {
 impl Drop for ChannelGuard {
     fn drop(&mut self) {
         let addr = self.addr;
-        let idle = {
-            let mut s = self.sessions.lock().unwrap();
-            let n = s.channels.entry(addr).or_default();
-            *n = n.saturating_sub(1);
-            let idle = *n == 0;
-            if idle {
-                s.channels.remove(&addr);
-            }
-            s.last_activity.insert(addr, Instant::now());
-            idle
-        };
+        let idle = self.sessions.lock().unwrap().channel_closed(addr);
         if !idle || *self.shutdown.borrow() {
             return;
         }
@@ -198,7 +214,7 @@ impl Drop for ChannelGuard {
                 .last_activity
                 .get(&addr)
                 .is_some_and(|t| t.elapsed() >= LINK_GRACE);
-            if quiet && !s.channels.contains_key(&addr) && !s.has(addr) {
+            if quiet && !s.has_channel(addr) && !s.has(addr) {
                 drop(s);
                 info!(
                     "{addr}: no channel for {}s, disconnecting",
@@ -580,6 +596,34 @@ async fn wait_interfaces(adapter: &Adapter) -> bluer::Result<()> {
     }
 }
 
+/// How long the controller has to answer; it answers in milliseconds.
+const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether the controller of `adapter` has the LE Data Length Extension,
+/// which INFO tells clients (`dle=0`); None when it cannot be asked.
+async fn data_length_extension(adapter: &str) -> Option<bool> {
+    let Some(index) = blessh_ble::hci::index(adapter) else {
+        debug!("adapter {adapter}: no HCI index in its name, the controller is not asked");
+        return None;
+    };
+    let asked = tokio::task::spawn_blocking(move || {
+        blessh_ble::hci::has_data_length_extension(index, CONTROLLER_TIMEOUT)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    match asked {
+        Ok(dle) => {
+            let has = if dle { "has" } else { "has no" };
+            debug!("adapter {adapter}: the controller {has} LE Data Length Extension");
+            Some(dle)
+        }
+        Err(e) => {
+            debug!("adapter {adapter}: cannot ask the controller for its commands: {e}");
+            None
+        }
+    }
+}
+
 async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error>> {
     let session = bluer::Session::new().await?;
     let adapter = wait_adapter(&session, args.adapter.as_deref()).await?;
@@ -617,6 +661,8 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     }
     let psms: Vec<u16> = listeners.iter().map(|(_, p, _)| *p).collect();
     let psm = psms.first().copied();
+    let psm_mtu: Vec<u16> = listeners.iter().map(|(_, _, m)| *m).collect();
+    let no_dle = !data_length_extension(adapter.name()).await.unwrap_or(true);
 
     let info_name = name.clone();
     let info_psms = psms.clone();
@@ -628,6 +674,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     let holder: Arc<std::sync::Mutex<Option<Address>>> = Arc::default();
     let (info_holder, info_adapter, info_sessions) =
         (holder.clone(), adapter.clone(), sessions.clone());
+    let info_reads: Arc<std::sync::Mutex<protocol::LongReads<Address>>> = Arc::default();
     let (rx_control, rx_handle) = characteristic_control();
     let (tx_control, tx_handle) = characteristic_control();
     let mut characteristics = vec![
@@ -646,17 +693,37 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         .last_activity
                         .insert(req.device_address, Instant::now());
                     let holder = *info_holder.lock().unwrap();
-                    let (adapter, name, psms) =
-                        (info_adapter.clone(), info_name.clone(), info_psms.clone());
+                    let (adapter, name, psms, psm_mtu, reads) = (
+                        info_adapter.clone(),
+                        info_name.clone(),
+                        info_psms.clone(),
+                        psm_mtu.clone(),
+                        info_reads.clone(),
+                    );
                     async move {
+                        let part = |v: &[u8]| {
+                            protocol::read_at(v, req.offset)
+                                .map(<[u8]>::to_vec)
+                                .ok_or(ReqError::InvalidOffset)
+                        };
+                        // The later parts of a long read come from the value
+                        // of its first one.
+                        let started = reads.lock().unwrap().value(&req.device_address, req.offset);
+                        if let Some(v) = started {
+                            return part(&v);
+                        }
                         let busy = match holder {
                             Some(h) if h != req.device_address => is_connected(&adapter, h).await,
                             _ => false,
                         };
-                        let v = protocol::info(&name, req.mtu, busy, &psms).into_bytes();
-                        protocol::read_at(&v, req.offset)
-                            .map(<[u8]>::to_vec)
-                            .ok_or(ReqError::InvalidOffset)
+                        let hints = protocol::Hints {
+                            psm_mtu: &psm_mtu,
+                            no_dle,
+                            s2c_sdu: None,
+                        };
+                        let v = protocol::info(&name, req.mtu, busy, &psms, &hints).into_bytes();
+                        reads.lock().unwrap().keep(req.device_address, &v);
+                        part(&v)
                     }
                     .boxed()
                 }),
@@ -822,7 +889,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     if let Some(other) = other_client(&adapter, addr, &mut pending, &mut active).await {
                         info!("{addr}: rejecting, another client ({other}) is connected");
                         req.reject(ReqError::NotPermitted);
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     } else {
                         if let Some((_, task)) = active.take() {
                             info!("{addr}: client reopened the stream, replacing its previous session");
@@ -844,7 +911,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             Some(w) if w.device_address() != addr => {
                                 // Its socket would keep BlueZ < 5.69 from handing
                                 // one to the new client; let the old link go.
-                                disconnect(&adapter, w.device_address());
+                                disconnect_idle(&adapter, &sessions, w.device_address());
                             }
                             _ => {}
                         }
@@ -863,7 +930,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         let busy = Frame::Close { reason: CloseReason::Busy, message: "another client is connected".into() };
                         let _ = writer.try_send(&busy.encode(0));
                         drop(writer);
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     } else {
                         if let Some((_, task)) = active.take() {
                             info!("{addr}: client resubscribed, replacing its previous session");
@@ -948,7 +1015,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             if parked.as_ref().is_some_and(|w| w.device_address() == addr) {
                                 parked = None;
                             }
-                            disconnect(&adapter, addr);
+                            disconnect_idle(&adapter, &sessions, addr);
                         }
                     }
                 }
@@ -964,11 +1031,11 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         // link. A fresh connection fixes it.
                         info!("{addr}: client opened only one characteristic, dropping the link");
                         pending = Pending::new();
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     } else if pending.since.elapsed() > handshake_timeout {
                         info!("{addr}: client did not open both characteristics in time");
                         pending = Pending::new();
-                        disconnect(&adapter, addr);
+                        disconnect_idle(&adapter, &sessions, addr);
                     }
                 }
             }
@@ -995,7 +1062,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     message: "no free session".into(),
                 };
                 let _ = writer.try_send(&busy.encode(0));
-                disconnect(&adapter, addr);
+                disconnect_idle(&adapter, &sessions, addr);
                 continue;
             };
             let adapter = adapter.clone();
@@ -1048,6 +1115,18 @@ fn disconnect(adapter: &Adapter, addr: Address) {
             }
         }
     });
+}
+
+/// Disconnects a device for a reason of the GATT stream (its session ended,
+/// it was turned away, it did not open the stream in time), unless its link
+/// carries an L2CAP channel: such a link is not the server's to take down.
+/// It goes down after its last channel closes, as `ChannelGuard` says.
+fn disconnect_idle(adapter: &Adapter, sessions: &Shared, addr: Address) {
+    if sessions.lock().unwrap().has_channel(addr) {
+        debug!("{addr}: the link carries an L2CAP channel, leaving it up");
+        return;
+    }
+    disconnect(adapter, addr);
 }
 
 /// Ends the link of a stopping daemon: gives the client a moment to read
@@ -1321,13 +1400,6 @@ async fn accept_loop(
     }
 }
 
-/// Refuses a session on an L2CAP channel in the handshake reply, then
-/// closes the channel.
-async fn refuse(mut stream: Stream, hello: &channel::Header, reason: &str) {
-    let _ = channel::refuse(&mut stream, hello, reason).await;
-    let _ = stream.shutdown().await;
-}
-
 /// Runs one session over an L2CAP channel: raw SSH between the channel and
 /// the session socket. Logged like a GATT session, with the same id in the
 /// session unit's journal.
@@ -1339,19 +1411,12 @@ async fn run_l2cap_session(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let addr = peer.addr;
-    let hello = match tokio::time::timeout(
-        Duration::from_secs(args.hello_timeout),
-        channel::read_hello(&mut stream),
-    )
-    .await
-    {
-        Ok(Ok(h)) => h,
-        Ok(Err(e)) => {
+    let opened = Instant::now();
+    let limit = Duration::from_secs(args.hello_timeout);
+    let hello = match channel::read_hello_within(&mut stream, limit).await {
+        Ok(h) => h,
+        Err(e) => {
             info!("{addr}: dropping an L2CAP channel without a blessh hello: {e}");
-            return;
-        }
-        Err(_) => {
-            info!("{addr}: dropping an L2CAP channel: no hello in time");
             return;
         }
     };
@@ -1364,17 +1429,21 @@ async fn run_l2cap_session(
     let started = Instant::now();
     let mtu = stream.as_ref().send_mtu().unwrap_or(0);
     info!("{addr}: session {id}: client connected (l2cap, {address_type} address, MTU {mtu})");
+    if !hello.is_spoken() {
+        info!(
+            "{addr}: session {id}: refused, the client chose version {} of the channel",
+            hello.version
+        );
+        let _ = channel::refuse_version(&mut stream, &hello).await;
+        return;
+    }
     let Some(counted) = Counted::admit(&sessions, addr, args.max_sessions) else {
         info!(
             "{addr}: session {id}: refused, {} sessions in progress",
             args.max_sessions
         );
-        refuse(
-            stream,
-            &hello,
-            &format!("busy ({} sessions)", args.max_sessions),
-        )
-        .await;
+        let reason = format!("busy ({} sessions)", args.max_sessions);
+        let _ = channel::refuse(&mut stream, &hello, channel::BUSY, &reason).await;
         return;
     };
     let preamble = Preamble {
@@ -1396,12 +1465,14 @@ async fn run_l2cap_session(
                 "{addr}: session {id}: cannot start session via {}: {e}",
                 args.session_socket.display()
             );
-            refuse(stream, &hello, "session unavailable").await;
             drop(counted);
+            let reason = "session unavailable";
+            let _ = channel::refuse(&mut stream, &hello, channel::REFUSED, reason).await;
             return;
         }
     };
-    if let Err(e) = channel::accept(&mut stream, &hello).await {
+    let deadline = opened + Duration::from_secs(args.channel_handshake_timeout);
+    if let Err(e) = channel::accept_until(&mut stream, &hello, deadline).await {
         info!("{addr}: session {id}: channel handshake failed: {e}");
         return;
     }
@@ -1409,7 +1480,7 @@ async fn run_l2cap_session(
     let stopping = async {
         let _ = shutdown.wait_for(|s| *s).await;
     };
-    let result = relay::run(stream, local, bluez::is_link_end, stopping).await;
+    let result = relay::serve(stream, local, bluez::is_link_end, stopping).await;
     let (end, from_client, to_client) = match &result {
         Ok(o) => (
             match &o.end {
@@ -1435,6 +1506,25 @@ async fn run_l2cap_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What decides whether a GATT path may disconnect a device.
+    #[test]
+    fn a_device_has_a_channel_from_its_first_to_its_last() {
+        let (a, b) = (Address::new([1; 6]), Address::new([2; 6]));
+        let mut s = Sessions::default();
+        assert!(!s.has_channel(a));
+        s.channel_opened(a);
+        s.channel_opened(a);
+        assert!(s.has_channel(a) && !s.has_channel(b));
+        assert!(!s.channel_closed(a));
+        assert!(s.has_channel(a));
+        assert!(s.channel_closed(a));
+        assert!(!s.has_channel(a));
+        assert!(s.last_activity.contains_key(&a));
+        // A close without an open leaves nothing behind.
+        assert!(s.channel_closed(b));
+        assert!(!s.has_channel(b));
+    }
 
     #[test]
     fn settings_file_defaults() {
