@@ -6,7 +6,10 @@ on:
       - dev
     tags:
       - 'blessh-v*'
+  # A draft gets no run until it is marked ready: small changes are
+  # collected in one.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 # A newer push to the same branch or pull request cancels the older run;
@@ -29,6 +32,7 @@ env:
 
 jobs:
   test:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     container: debian:bookworm
     steps:
@@ -57,6 +61,7 @@ jobs:
   # Licences, sources, duplicate crates and RustSec advisories (deny.toml);
   # the fuzz crate has its own lock file.
   deps:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -71,6 +76,7 @@ jobs:
   # 30 s per fuzz target from the seeds: catches regressions early; long
   # runs are made on request (docs/testing.md).
   fuzz-smoke:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -99,6 +105,7 @@ jobs:
   # Debian packages for 64-bit Raspberry Pi OS / Debian (arm64) and PCs
   # (amd64); tests/docker/build-deb.sh does the same locally.
   deb:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     container: debian:bookworm
     strategy:
@@ -167,6 +174,7 @@ jobs:
   # identity, so that macOS keeps the Bluetooth permission across updates;
   # otherwise it is signed ad hoc (docs/development.md, "Releases").
   macos:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     env:
       HAS_SIGN_KEY: ${{ secrets.BLESSH_SIGN_P12 != '' }}
