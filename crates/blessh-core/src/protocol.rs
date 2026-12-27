@@ -1061,7 +1061,9 @@ mod info_tests {
             "1", "99999", "\u{fffd}", "\n",
         ];
         let mut with_channels = 0;
-        for round in 0..20_000 {
+        // Miri takes two hours for all of them.
+        let rounds = if cfg!(miri) { 500 } else { 20_000 };
+        for round in 0..rounds {
             let mut i = String::new();
             // Every other round has channels to choose from.
             if round % 2 == 0 {
@@ -1096,7 +1098,7 @@ mod info_tests {
             let chosen = crate::versions::choose(&i, &one).map(|t| t.l2cap.is_some());
             assert_eq!(chosen.unwrap_or(false), !channels.is_empty(), "{i:?}");
         }
-        assert!(with_channels > 9000, "{with_channels}");
+        assert!(with_channels * 100 > rounds * 45, "{with_channels}");
     }
 
     #[test]
