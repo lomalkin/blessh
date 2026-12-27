@@ -135,9 +135,13 @@ struct Sessions {
     per_device: HashMap<Address, usize>,
     /// L2CAP channels open per device, sessions or not (yet).
     channels: HashMap<Address, usize>,
+    /// The device that holds the GATT stream: it is opening it, has a
+    /// session on it, or is not gone yet after one (docs/protocol.md,
+    /// "When a device holds the stream").
+    gatt_holder: Option<Address>,
     /// When a device last did something that shows it still uses its
-    /// link: a channel closed, or it read INFO, which clients do before
-    /// they open a channel.
+    /// link: a channel closed, a session began or ended, or it read INFO,
+    /// which clients do before they open a channel.
     last_activity: HashMap<Address, Instant>,
 }
 
@@ -166,6 +170,21 @@ impl Sessions {
         *self.channels.entry(addr).or_default() += 1;
     }
 
+    fn active_now(&mut self, addr: Address) {
+        self.last_activity.insert(addr, Instant::now());
+    }
+
+    /// Whether the link of a device without a channel is to go down: it
+    /// has no session, does not hold the GATT stream (whose end has a
+    /// timer of its own) and did nothing for `LINK_GRACE`.
+    fn is_idle(&self, addr: Address) -> bool {
+        let quiet = self
+            .last_activity
+            .get(&addr)
+            .is_some_and(|t| t.elapsed() >= LINK_GRACE);
+        quiet && !self.has_channel(addr) && !self.has(addr) && self.gatt_holder != Some(addr)
+    }
+
     /// Returns true when the channel was the last one of the device.
     fn channel_closed(&mut self, addr: Address) -> bool {
         let n = self.channels.entry(addr).or_default();
@@ -174,19 +193,18 @@ impl Sessions {
         if last {
             self.channels.remove(&addr);
         }
-        self.last_activity.insert(addr, Instant::now());
+        self.active_now(addr);
         last
     }
 }
 
 /// Counts an L2CAP channel from accept to close. When the last channel of
-/// a device closes, the link goes down after a grace period unless another
-/// channel opened or the device read INFO meanwhile (a client reads it
-/// before it opens a channel): the client may open the next one right away,
-/// and controllers that do not advertise while connected become visible
-/// again. The grace period belongs to the link: if the client ends it
-/// first, the timer stops, so that it cannot cut the client's next link
-/// (phones keep their address across links).
+/// a device closes, the link goes down after a grace period unless the
+/// device used it meanwhile (`Sessions::is_idle`): the client may open the
+/// next one right away, and controllers that do not advertise while
+/// connected become visible again. The grace period belongs to the link: if
+/// the client ends it first, the timer stops, so that it cannot cut the
+/// client's next link (phones keep their address across links).
 struct ChannelGuard {
     sessions: Shared,
     addr: Address,
@@ -226,13 +244,8 @@ impl Drop for ChannelGuard {
             {
                 return;
             }
-            let s = sessions.lock().unwrap();
-            let quiet = s
-                .last_activity
-                .get(&addr)
-                .is_some_and(|t| t.elapsed() >= LINK_GRACE);
-            if quiet && !s.has_channel(addr) && !s.has(addr) {
-                drop(s);
+            let idle = sessions.lock().unwrap().is_idle(addr);
+            if idle {
                 info!(
                     "{addr}: no channel for {}s, disconnecting",
                     LINK_GRACE.as_secs()
@@ -257,6 +270,7 @@ impl Counted {
             return None;
         }
         *s.per_device.entry(addr).or_default() += 1;
+        s.active_now(addr);
         Some(Self {
             sessions: sessions.clone(),
             addr,
@@ -273,6 +287,7 @@ impl Drop for Counted {
                 s.per_device.remove(&self.addr);
             }
         }
+        s.active_now(self.addr);
     }
 }
 
@@ -323,6 +338,83 @@ impl Pending {
             .as_ref()
             .map(|r| r.device_address())
             .or(self.writer.as_ref().map(|w| w.device_address()))
+    }
+}
+
+/// A device that is done with the GATT stream (its session ended, it was
+/// refused, or it did not open the stream in time) and is not gone yet.
+/// Dropped when the device starts again, which calls the disconnect off.
+struct Leaving {
+    id: u64,
+    /// Whether it still holds the stream: not once it has unsubscribed.
+    holds: bool,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// What `Leaving` reports to the main loop.
+enum Left {
+    Unsubscribed,
+    /// Its link is down, or carries a channel and stays up.
+    Gone,
+}
+
+type LeftTx = mpsc::UnboundedSender<(Address, u64, Left)>;
+
+impl Leaving {
+    /// Gives the device `wait` to disconnect by itself, then disconnects
+    /// it unless its link carries an L2CAP channel. `notify` is its
+    /// notification socket, which closes when it unsubscribes.
+    fn new(
+        adapter: &Adapter,
+        sessions: &Shared,
+        addr: Address,
+        wait: Duration,
+        notify: Option<Arc<CharacteristicWriter>>,
+        left: &LeftTx,
+    ) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (adapter, sessions, left) = (adapter.clone(), sessions.clone(), left.clone());
+        let task = tokio::spawn(async move {
+            let unsubscribed = async {
+                if let Some(w) = notify {
+                    let _ = w.closed().await;
+                    let _ = left.send((addr, id, Left::Unsubscribed));
+                }
+                std::future::pending::<()>().await
+            };
+            // The disconnect belongs to this link: when the link goes down
+            // by itself first, a client that connects again for the next
+            // session must not lose its new one.
+            let by_itself = async {
+                tokio::select! {
+                    _ = disconnected(&adapter, addr) => {}
+                    _ = unsubscribed => {}
+                }
+            };
+            if tokio::time::timeout(wait, by_itself).await.is_ok() {
+                debug!("{addr}: link went down after the session, no disconnect needed");
+            } else if sessions.lock().unwrap().has_channel(addr) {
+                debug!("{addr}: the link carries an L2CAP channel, leaving it up");
+            } else if tokio::time::timeout(DISCONNECT_TIMEOUT, disconnect_device(&adapter, addr))
+                .await
+                .is_err()
+            {
+                debug!("{addr}: disconnect timed out");
+            }
+            let _ = left.send((addr, id, Left::Gone));
+        });
+        Self {
+            id,
+            holds: true,
+            task,
+        }
     }
 }
 
@@ -552,6 +644,14 @@ async fn wait_powered(adapter: &Adapter) -> bluer::Result<()> {
 }
 
 const HALF_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a client has to disconnect by itself after its session over the
+/// GATT stream. Phones keep the link for a while and may reuse it when the
+/// user reconnects right away; the delay keeps the window in which that
+/// races with our disconnect small.
+const LEAVE_TIME: Duration = Duration::from_secs(10);
+/// How long Device1.Disconnect may take (two to three seconds are usual)
+/// before the device counts as gone.
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a stopping daemon waits for the active session to send CLOSE.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
@@ -690,14 +790,13 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
 
     let info_name = name.clone();
     let info_psms = psms.clone();
-    // The device whose stream is open or being opened. INFO tells other
-    // devices that the server is busy before they subscribe: BlueZ closes a
-    // notification socket of another device when a subscribed device
-    // disconnects (5.82 to at least 5.87), and before 5.69 all devices share
-    // one write socket, so a turned-away client must not get that far.
-    let holder: Arc<std::sync::Mutex<Option<Address>>> = Arc::default();
-    let (info_holder, info_adapter, info_sessions) =
-        (holder.clone(), adapter.clone(), sessions.clone());
+    // INFO tells the devices that do not hold the stream that the server is
+    // busy, before they subscribe: BlueZ closes the notification socket of
+    // another device when a subscribed device disconnects (5.82 to at least
+    // 5.87), and before 5.69 all devices share the sockets. So a client that
+    // would be turned away must not get that far, and the next one must not
+    // start while the last one is still subscribed.
+    let (info_adapter, info_sessions) = (adapter.clone(), sessions.clone());
     let info_reads: Arc<std::sync::Mutex<protocol::LongReads<Address>>> = Arc::default();
     let (rx_control, rx_handle) = characteristic_control();
     let (tx_control, tx_handle) = characteristic_control();
@@ -711,12 +810,11 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     // reads INFO before it opens a channel: keep the link
                     // from being dropped under it by the grace timer.
                     debug!("{}: reads INFO", req.device_address);
-                    info_sessions
-                        .lock()
-                        .unwrap()
-                        .last_activity
-                        .insert(req.device_address, Instant::now());
-                    let holder = *info_holder.lock().unwrap();
+                    let holder = {
+                        let mut s = info_sessions.lock().unwrap();
+                        s.active_now(req.device_address);
+                        s.gatt_holder
+                    };
                     let (adapter, name, psms, psm_mtu, reads) = (
                         info_adapter.clone(),
                         info_name.clone(),
@@ -856,22 +954,26 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     // the CCCD with the value it already has, and BlueZ < 5.69 does not call
     // AcquireNotify again, so the next session needs this socket.
     let mut parked: Option<Arc<CharacteristicWriter>> = None;
-    // Device to disconnect once its session has ended, unless it reconnects first.
-    let mut deferred_disconnect: Option<(Address, Instant)> = None;
-    // Cancels that disconnect when the link goes down by itself first: a
-    // client that disconnects and connects again for the next session must
-    // not lose its new link, which the timer cannot tell from the old one.
-    let (left_tx, mut left_rx) = mpsc::unbounded_channel::<Address>();
+    // Devices on their way out. More than one: the next client may start
+    // once the last one has unsubscribed, whatever that one's link does.
+    let mut leaving: HashMap<Address, Leaving> = HashMap::new();
+    let (left_tx, mut left_rx) = mpsc::unbounded_channel();
     // The device whose session ended last, until a session starts again: a
     // socket it acquires then is the late write of that session, not a
     // client that gave up half-way.
     let mut ended: Option<Address> = None;
-    let mut left_watch: Option<JoinHandle<()>> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
+    let leave =
+        |addr, wait, notify| Leaving::new(&adapter, &sessions, addr, wait, notify, &left_tx);
+
     loop {
-        *holder.lock().unwrap() = active.as_ref().map(|(a, _)| *a).or(pending.address());
+        sessions.lock().unwrap().gatt_holder = active
+            .as_ref()
+            .map(|(a, _)| *a)
+            .or(pending.address())
+            .or(still_holds(&leaving));
         tokio::select! {
             _ = sigterm.recv() => break,
             _ = tokio::signal::ctrl_c() => break,
@@ -910,7 +1012,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             ev = rx_control.next() => match ev {
                 Some(CharacteristicControlEvent::Write(req)) => {
                     let addr = req.device_address();
-                    if let Some(other) = other_client(&adapter, addr, &mut pending, &mut active).await {
+                    if let Some(other) = other_client(&adapter, addr, &mut pending, &mut active, &mut leaving).await {
                         info!("{addr}: rejecting, another client ({other}) is connected");
                         req.reject(ReqError::NotPermitted);
                         disconnect_idle(&adapter, &sessions, addr);
@@ -920,24 +1022,18 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             task.abort();
                         }
                         debug!("{addr}: write acquired, MTU {}", req.mtu());
+                        leaving.remove(&addr);
                         if pending.address().is_none() {
                             pending.since = Instant::now();
                             pending.watch(&adapter, addr, &gone_tx);
                         }
                         pending.reader = Some(req.accept()?);
-                        match parked.take() {
-                            Some(w) if w.device_address() == addr && pending.writer.is_none() => {
-                                if w.closed().now_or_never().is_none() {
-                                    debug!("{addr}: reusing the notification socket of its previous session");
-                                    pending.writer = Some(w);
-                                }
+                        // Another device's would be left from a link that is gone.
+                        if let Some(w) = parked.take().filter(|w| w.device_address() == addr) {
+                            if pending.writer.is_none() && w.closed().now_or_never().is_none() {
+                                debug!("{addr}: reusing the notification socket of its previous session");
+                                pending.writer = Some(w);
                             }
-                            Some(w) if w.device_address() != addr => {
-                                // Its socket would keep BlueZ < 5.69 from handing
-                                // one to the new client; let the old link go.
-                                disconnect_idle(&adapter, &sessions, w.device_address());
-                            }
-                            _ => {}
                         }
                     }
                 }
@@ -947,7 +1043,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
             ev = tx_control.next() => match ev {
                 Some(CharacteristicControlEvent::Notify(writer)) => {
                     let addr = writer.device_address();
-                    if let Some(other) = other_client(&adapter, addr, &mut pending, &mut active).await {
+                    if let Some(other) = other_client(&adapter, addr, &mut pending, &mut active, &mut leaving).await {
                         // Only BlueZ >= 5.69 hands out per-device notify sockets,
                         // so this cannot reach the active client.
                         info!("{addr}: rejecting, another client ({other}) is connected");
@@ -961,6 +1057,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                             task.abort();
                         }
                         debug!("{addr}: notifications enabled, MTU {}", writer.mtu());
+                        leaving.remove(&addr);
                         if pending.address().is_none() {
                             pending.since = Instant::now();
                             pending.watch(&adapter, addr, &gone_tx);
@@ -974,10 +1071,20 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                 Some(_) => {}
                 None => return Err("GATT application was unregistered".into()),
             },
-            Some(addr) = left_rx.recv() => {
-                if deferred_disconnect.is_some_and(|(a, _)| a == addr) {
-                    debug!("{addr}: link went down after the session, no disconnect needed");
-                    deferred_disconnect = None;
+            Some((addr, id, how)) = left_rx.recv() => {
+                if leaving.get(&addr).is_some_and(|l| l.id == id) {
+                    match how {
+                        Left::Unsubscribed => {
+                            debug!("{addr}: unsubscribed after its session");
+                            leaving.entry(addr).and_modify(|l| l.holds = false);
+                        }
+                        Left::Gone => {
+                            leaving.remove(&addr);
+                        }
+                    }
+                    if parked.as_ref().is_some_and(|w| w.device_address() == addr) {
+                        parked = None;
+                    }
                 }
             }
             Some(id) = gone_rx.recv() => {
@@ -1002,18 +1109,8 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                 parked = done.notify;
                 if done.disconnect {
                     // Let the client read the CLOSE frame and disconnect by
-                    // itself. Phones keep the link for a while and may reuse it
-                    // when the user reconnects right away; the delay keeps the
-                    // window in which that races with our disconnect small.
-                    deferred_disconnect = Some((addr, Instant::now() + Duration::from_secs(10)));
-                    if let Some(w) = left_watch.take() {
-                        w.abort();
-                    }
-                    let (adapter, left) = (adapter.clone(), left_tx.clone());
-                    left_watch = Some(tokio::spawn(async move {
-                        disconnected(&adapter, addr).await;
-                        let _ = left.send(addr);
-                    }));
+                    // itself.
+                    leaving.insert(addr, leave(addr, LEAVE_TIME, parked.clone()));
                 }
                 // The kernel resumes advertising on disconnect; re-registering
                 // here raced with reconnecting clients in tests, so it is opt-in.
@@ -1032,17 +1129,6 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         Err(e) => debug!("advertising retry failed: {e}"),
                     }
                 }
-                if let Some((addr, at)) = deferred_disconnect {
-                    if Instant::now() >= at {
-                        deferred_disconnect = None;
-                        if pending.address() != Some(addr) && active.as_ref().map(|(a, _)| *a) != Some(addr) {
-                            if parked.as_ref().is_some_and(|w| w.device_address() == addr) {
-                                parked = None;
-                            }
-                            disconnect_idle(&adapter, &sessions, addr);
-                        }
-                    }
-                }
                 if let Some(addr) = pending.address() {
                     if !is_connected(&adapter, addr).await {
                         info!("{addr}: disconnected before opening both characteristics");
@@ -1055,11 +1141,11 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                         // link. A fresh connection fixes it.
                         info!("{addr}: client opened only one characteristic, dropping the link");
                         pending = Pending::new();
-                        disconnect_idle(&adapter, &sessions, addr);
+                        leaving.insert(addr, leave(addr, Duration::ZERO, None));
                     } else if pending.since.elapsed() > handshake_timeout {
                         info!("{addr}: client did not open both characteristics in time");
                         pending = Pending::new();
-                        disconnect_idle(&adapter, &sessions, addr);
+                        leaving.insert(addr, leave(addr, Duration::ZERO, None));
                     }
                 }
             }
@@ -1086,7 +1172,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                     message: "no free session".into(),
                 };
                 let _ = writer.try_send(&busy.encode(0));
-                disconnect_idle(&adapter, &sessions, addr);
+                leaving.insert(addr, leave(addr, Duration::ZERO, None));
                 continue;
             };
             let adapter = adapter.clone();
@@ -1132,18 +1218,20 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
 /// AcquireWrite/AcquireNotify of a reconnecting client until its link is gone.
 fn disconnect(adapter: &Adapter, addr: Address) {
     let adapter = adapter.clone();
-    tokio::spawn(async move {
-        if let Ok(dev) = adapter.device(addr) {
-            if let Err(e) = dev.disconnect().await {
-                debug!("{addr}: disconnect failed: {e}");
-            }
-        }
-    });
+    tokio::spawn(async move { disconnect_device(&adapter, addr).await });
 }
 
-/// Disconnects a device for a reason of the GATT stream (its session ended,
-/// it was turned away, it did not open the stream in time), unless its link
-/// carries an L2CAP channel: such a link is not the server's to take down.
+async fn disconnect_device(adapter: &Adapter, addr: Address) {
+    if let Ok(dev) = adapter.device(addr) {
+        if let Err(e) = dev.disconnect().await {
+            debug!("{addr}: disconnect failed: {e}");
+        }
+    }
+}
+
+/// Disconnects a device that was turned away because another one holds the
+/// GATT stream, unless its link carries an L2CAP channel: such a link is not
+/// the server's to take down.
 /// It goes down after its last channel closes, as `ChannelGuard` says.
 fn disconnect_idle(adapter: &Adapter, sessions: &Shared, addr: Address) {
     if sessions.lock().unwrap().has_channel(addr) {
@@ -1178,7 +1266,12 @@ async fn is_connected(adapter: &Adapter, addr: Address) -> bool {
     }
 }
 
-/// Returns the other device that holds the server, if any. State left behind
+/// The device that holds the stream though its session is over.
+fn still_holds(leaving: &HashMap<Address, Leaving>) -> Option<Address> {
+    leaving.iter().find(|(_, l)| l.holds).map(|(a, _)| *a)
+}
+
+/// Returns the other device that holds the stream, if any. State left behind
 /// by a device that is no longer connected (a half-opened stream, a session
 /// whose link loss has not been noticed yet) is dropped instead of blocking
 /// the new client.
@@ -1187,6 +1280,7 @@ async fn other_client(
     addr: Address,
     pending: &mut Pending,
     active: &mut Option<(Address, JoinHandle<SessionEnd>)>,
+    leaving: &mut HashMap<Address, Leaving>,
 ) -> Option<Address> {
     if let Some(other) = pending.address().filter(|a| *a != addr) {
         if is_connected(adapter, other).await {
@@ -1203,6 +1297,12 @@ async fn other_client(
         if let Some((_, task)) = active.take() {
             task.abort();
         }
+    }
+    if let Some(other) = still_holds(leaving).filter(|a| *a != addr) {
+        if is_connected(adapter, other).await {
+            return Some(other);
+        }
+        leaving.remove(&other);
     }
     None
 }
@@ -1548,6 +1648,43 @@ mod tests {
         // A close without an open leaves nothing behind.
         assert!(s.channel_closed(b));
         assert!(!s.has_channel(b));
+    }
+
+    /// What decides whether the timer of the last channel may disconnect a
+    /// device: a GATT session counts at its start and at its end, and the
+    /// stream from its opening until the device is gone.
+    #[test]
+    fn the_gatt_stream_keeps_the_timer_of_channels_off_the_link() {
+        let (a, b) = (Address::new([1; 6]), Address::new([2; 6]));
+        let shared = Shared::default();
+        let long_ago = |addr| {
+            let t = Instant::now() - LINK_GRACE;
+            shared.lock().unwrap().last_activity.insert(addr, t);
+        };
+        let idle = |addr| shared.lock().unwrap().is_idle(addr);
+        shared.lock().unwrap().channel_opened(a);
+        shared.lock().unwrap().channel_closed(a);
+        assert!(!idle(a));
+        long_ago(a);
+        assert!(idle(a));
+
+        shared.lock().unwrap().gatt_holder = Some(a);
+        assert!(!idle(a));
+        shared.lock().unwrap().gatt_holder = Some(b);
+        assert!(idle(a));
+
+        let session = Counted::admit(&shared, a, 1).unwrap();
+        assert!(shared.lock().unwrap().last_activity[&a].elapsed() < LINK_GRACE);
+        // A refused one is not a session.
+        long_ago(b);
+        assert!(Counted::admit(&shared, b, 1).is_none());
+        assert!(shared.lock().unwrap().last_activity[&b].elapsed() >= LINK_GRACE);
+        long_ago(a);
+        assert!(!idle(a));
+        drop(session);
+        assert!(!idle(a));
+        long_ago(a);
+        assert!(idle(a));
     }
 
     #[test]
