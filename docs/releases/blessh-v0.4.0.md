@@ -36,12 +36,12 @@ the Android app; two differences are named at the end.
   is gone:** if you set it in `BLESSH_ARGS`, write `--l2cap-mtu 1024,64`
   instead, or the server does not start. `--l2cap-mtu N` alone now means one
   channel. See "Receive MTUs of the L2CAP channels" in `docs/linux.md`.
-* **Two clients in turn over the GATT stream.** A client that started within
-  ten seconds after another one's session, while that one was still
-  connected as phones are, could not start or lost its session. The Linux
-  server now says that the stream is busy until the earlier client is gone.
-  This concerns clients that cannot use L2CAP channels, and servers with
-  `BLESSH_L2CAP=no`.
+* **Two clients in turn over the GATT stream.** When a client stays
+  connected after its session, one that started within the next ten seconds
+  could not start or lost its session. The Linux server now says that the
+  stream is busy until the earlier client is gone. The Android app and the
+  Linux client leave at once and hardly met this; clients made by others
+  may.
 * A server at its session limit says "busy" in a way a program can tell from
   a refusal.
 * A line that every session over the GATT stream left in the Linux
