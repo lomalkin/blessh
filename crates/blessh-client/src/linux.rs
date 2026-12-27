@@ -185,7 +185,11 @@ struct Found {
 const LINK_ATTEMPTS: u32 = 3;
 
 /// Makes the LE link and reads INFO.
-async fn probe(local: Address, dev: &Device) -> Result<(AttLink, String)> {
+async fn probe(
+    local: Address,
+    dev: &Device,
+    disconnect: impl FnOnce() -> bool,
+) -> Result<(AttLink, String)> {
     let peer_type = dev.address_type().await?;
     let mut attempt = 1;
     let link = loop {
@@ -199,11 +203,13 @@ async fn probe(local: Address, dev: &Device) -> Result<(AttLink, String)> {
             Err(e) => return Err(e.into()),
         }
     };
-    let info = link
-        .read_info(ATT_TIMEOUT)
-        .await
-        .map_err(|e| format!("cannot read the server's INFO: {e}"))?;
-    Ok((link, info))
+    match link.read_info(ATT_TIMEOUT).await {
+        Ok(info) => Ok((link, info)),
+        Err(e) => {
+            release(dev, link, disconnect()).await;
+            Err(format!("cannot read the server's INFO: {e}").into())
+        }
+    }
 }
 
 /// Finds the server: by address or advertised name, or the first one seen
@@ -345,25 +351,27 @@ async fn find(
                 Some(t) if target_addr || name::same(t, &name) || name::same(t, &alias) => {
                     return Ok(Some(Found { dev, link: None }))
                 }
-                Some(t) if probing && probed.insert(addr) => match probe(local, &dev).await {
-                    Ok((link, info))
-                        if protocol::info_name(&info).is_some_and(|n| name::same(n, t)) =>
-                    {
-                        return Ok(Some(Found {
-                            dev,
-                            link: Some((link, info)),
-                        }))
-                    }
-                    Ok((link, info)) => {
-                        release(&dev, link, !others_use(addr)).await;
-                        let real = protocol::info_name(&info).unwrap_or_default();
-                        debug!("{addr} ({name:?}) is {real:?}, not {t:?}");
-                        if let Some((_, n)) = seen.iter_mut().find(|(a, _)| *a == addr) {
-                            *n = real.to_owned();
+                Some(t) if probing && probed.insert(addr) => {
+                    match probe(local, &dev, || !others_use(addr)).await {
+                        Ok((link, info))
+                            if protocol::info_name(&info).is_some_and(|n| name::same(n, t)) =>
+                        {
+                            return Ok(Some(Found {
+                                dev,
+                                link: Some((link, info)),
+                            }))
                         }
+                        Ok((link, info)) => {
+                            release(&dev, link, !others_use(addr)).await;
+                            let real = protocol::info_name(&info).unwrap_or_default();
+                            debug!("{addr} ({name:?}) is {real:?}, not {t:?}");
+                            if let Some((_, n)) = seen.iter_mut().find(|(a, _)| *a == addr) {
+                                *n = real.to_owned();
+                            }
+                        }
+                        Err(e) => debug!("{addr} ({name:?}): {e}"),
                     }
-                    Err(e) => debug!("{addr} ({name:?}): {e}"),
-                },
+                }
                 _ => {}
             }
         }
@@ -744,7 +752,7 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
         found.link.is_none() && dev.is_connected().await.unwrap_or(false) && !others_use(addr);
     let lock = DeviceLock::shared(addr).await;
     info!("connecting to {addr}");
-    let result = session(local, hci, found, &args, &lock).await;
+    let result = session(local, hci, found, &args, &lock, foreign).await;
     if args.keep_link {
         tokio::time::sleep(KEEP_LINK).await;
     } else if lock.last_user() && !foreign && dev.is_connected().await.unwrap_or(false) {
@@ -755,13 +763,15 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
     result
 }
 
-/// Runs the session over the best transport the server offers.
+/// Runs the session over the best transport the server offers. A `foreign`
+/// link, one this client did not make, is left up.
 async fn session(
     local: Address,
     hci: Option<u16>,
     found: Found,
     args: &ProxyArgs,
     lock: &DeviceLock,
+    foreign: bool,
 ) -> Result<i32> {
     let Found { dev, link } = found;
     let addr = dev.address();
@@ -773,9 +783,10 @@ async fn session(
         let link = match link {
             None if !dev.is_connected().await.unwrap_or(false) => {
                 lock.set_connecting();
-                match probe(local, &dev).await {
+                match probe(local, &dev, || lock.last_user()).await {
                     Ok(found) => Some(found),
                     Err(e) => {
+                        lock.reshare();
                         debug!("{addr}: no INFO before bluetoothd connects: {e}");
                         None
                     }
@@ -789,7 +800,7 @@ async fn session(
             lock.reshare();
             offered?;
         }
-        return bluetoothd_session(local, hci, &dev, args, &bluez_name, None).await;
+        return bluetoothd_session(local, hci, &dev, args, &bluez_name, None, true).await;
     }
     let (link, info, shared) = match link {
         Some((link, info)) => (Some(link), Some(info), None),
@@ -801,7 +812,7 @@ async fn session(
             lock.set_connecting();
             let start = tokio::time::Instant::now();
             loop {
-                match probe(local, &dev).await {
+                match probe(local, &dev, || !foreign && lock.last_user()).await {
                     Ok((link, info)) => break (Some(link), Some(info), None),
                     Err(e) if is_busy(e.as_ref()) => {}
                     Err(e) => return Err(format!("{addr}: {e}").into()),
@@ -814,7 +825,8 @@ async fn session(
                 if waited > PSM_WAIT && !(lock.connecting() && waited < LINK_TIMEOUT + ATT_TIMEOUT)
                 {
                     debug!("{addr}: bluetoothd holds the link");
-                    return bluetoothd_session(local, hci, &dev, args, &bluez_name, None).await;
+                    return bluetoothd_session(local, hci, &dev, args, &bluez_name, None, false)
+                        .await;
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
@@ -826,66 +838,99 @@ async fn session(
         .map_or(bluez_name.clone(), str::to_owned);
     if let Some(i) = &info {
         info!("server info: {}", printable(i));
-        check_name(i, args)?;
     }
     // What is known about the server's channels: its INFO, or what the
     // blessh that read it shares.
     let channels = info.clone().or(shared).unwrap_or_default();
-    let usable = match transports(&channels, false) {
-        Ok(t) => t,
-        Err(e) => {
-            if let Some(l) = link {
-                release(&dev, l, lock.last_user()).await;
-            }
-            return Err(e);
+    let ended = match info.as_deref().map_or(Ok(()), |i| check_name(i, args)) {
+        Ok(()) => {
+            channel_session(
+                local,
+                hci,
+                &dev,
+                link.as_ref(),
+                &channels,
+                &name,
+                args,
+                lock,
+            )
+            .await
         }
+        Err(e) => Err(e),
     };
-    if let Some(version) = usable.l2cap {
-        lock.set_channels(&channels);
-        let peer_type = dev.address_type().await?;
-        match open_channel(local, hci, addr, peer_type, &channels, version, args).await? {
-            Opened::Channel(stream, how) => {
-                eprintln!("blessh: {} {addr}: {how}", printable(&name));
-                // The link stays up and the server's bluetoothd keeps
-                // getting answers while the ATT channel is served.
-                let link = link.map(Arc::new);
-                let att = link.clone().map(|l| {
-                    tokio::spawn(async move {
-                        let e = l.serve().await;
-                        debug!("ATT channel ended: {e}");
-                    })
-                });
-                let code = relay_channel(stream).await;
-                if args.keep_link {
-                    tokio::time::sleep(KEEP_LINK).await;
-                }
-                if let Some(t) = att {
-                    t.abort();
-                    let _ = t.await;
-                }
-                if let Some(l) = link.and_then(Arc::into_inner) {
-                    release(&dev, l, !args.keep_link && lock.last_user()).await;
-                }
-                return code;
-            }
-            Opened::None { why } if usable.gatt.is_none() => return Err(why.into()),
-            Opened::None { .. } => {}
-        }
-        warn!("no L2CAP channel works; using the GATT stream");
-    }
-    // The GATT stream needs bluetoothd's GATT client, so the link must be
-    // bluetoothd's: give this one up first.
+    // However that ended, this is the one place that gives the link up. The
+    // GATT stream needs bluetoothd's GATT client, so the link must then be
+    // bluetoothd's.
+    let go_on = matches!(ended, Ok(None));
     if let Some(l) = link {
-        release(&dev, l, lock.last_user()).await;
-        lock.reshare();
+        let disconnect = !foreign && (go_on || !args.keep_link) && lock.last_user();
+        release(&dev, l, disconnect).await;
     }
+    if let Some(code) = ended? {
+        return Ok(code);
+    }
+    lock.reshare();
     for _ in 0..50 {
         if !dev.is_connected().await? {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    bluetoothd_session(local, hci, &dev, args, &name, info).await
+    bluetoothd_session(local, hci, &dev, args, &name, info, true).await
+}
+
+/// The session over an L2CAP channel of a server whose INFO is known, on the
+/// `link` of this client or on one another blessh made. None if no channel
+/// works, or none has a version for this client, and the GATT stream is
+/// left to use.
+#[allow(clippy::too_many_arguments)]
+async fn channel_session(
+    local: Address,
+    hci: Option<u16>,
+    dev: &Device,
+    link: Option<&AttLink>,
+    info: &str,
+    name: &str,
+    args: &ProxyArgs,
+    lock: &DeviceLock,
+) -> Result<Option<i32>> {
+    let addr = dev.address();
+    let usable = transports(info, false)?;
+    let Some(version) = usable.l2cap else {
+        return Ok(None);
+    };
+    lock.set_channels(info);
+    let peer_type = dev.address_type().await?;
+    match open_channel(local, hci, addr, peer_type, info, version, args).await? {
+        Opened::Channel(stream, how) => {
+            eprintln!("blessh: {} {addr}: {how}", printable(name));
+            let relay = async {
+                let code = relay_channel(stream).await;
+                if args.keep_link {
+                    tokio::time::sleep(KEEP_LINK).await;
+                }
+                code
+            };
+            // The link stays up and the server's bluetoothd keeps getting
+            // answers while the ATT channel is served.
+            let serve = async {
+                if let Some(l) = link {
+                    let e = l.serve().await;
+                    debug!("ATT channel ended: {e}");
+                }
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                code = relay => code.map(Some),
+                () = serve => unreachable!("serve never ends"),
+            }
+        }
+        Opened::None { why } if usable.gatt.is_none() => Err(why.into()),
+        Opened::None { .. } => {
+            warn!("no L2CAP channel works; using the GATT stream");
+            Ok(None)
+        }
+    }
 }
 
 /// Closes a link this process made. With `disconnect`, the link is taken
@@ -925,7 +970,8 @@ fn is_busy(e: &(dyn Error + 'static)) -> bool {
 }
 
 /// A session over a link bluetoothd holds: the L2CAP channel if the
-/// server offers one, else the GATT stream.
+/// server offers one, else the GATT stream. With `gatt_only` the stream
+/// alone: the user asked for it, or the channels were tried already.
 async fn bluetoothd_session(
     local: Address,
     hci: Option<u16>,
@@ -933,6 +979,7 @@ async fn bluetoothd_session(
     args: &ProxyArgs,
     name: &str,
     info: Option<String>,
+    gatt_only: bool,
 ) -> Result<i32> {
     let addr = dev.address();
     connect_through_bluetoothd(dev).await?;
@@ -953,7 +1000,7 @@ async fn bluetoothd_session(
         }
     };
     let channels = info.as_deref().unwrap_or_default();
-    let usable = transports(channels, args.gatt)?;
+    let usable = transports(channels, gatt_only)?;
     if let Some(version) = usable.l2cap {
         let peer_type = dev.address_type().await?;
         match open_channel(local, hci, addr, peer_type, channels, version, args).await? {
