@@ -301,6 +301,9 @@ signed ad hoc asks again after an upgrade.
 macOS shows no Bluetooth addresses: `blessh scan` lists CoreBluetooth's
 device identifiers instead, and `blessh user@<name>` selects by advertised
 name. The client remembers which device had each server name
-(`~/.cache/blessh/devices`): if a short scan does not find the server, it
-connects to that device directly, since a server may not advertise right
-after a previous session's link went down.
+(`~/.cache/blessh/devices`): when it has not heard the server for 5
+seconds, it also connects to that device directly, while it scans on. A
+Mac now and then does not hear a server that is there, and a server may
+not advertise right after a previous session's link went down. Without a
+link to the server when the scan time is over, 15 seconds or what
+`--scan-timeout` of the proxy says, the client fails.

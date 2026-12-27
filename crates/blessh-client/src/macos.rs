@@ -90,7 +90,7 @@ fn scan_sync(args: &ScanArgs) -> Result<()> {
     // CoreBluetooth has cached.
     let mut listed = HashSet::new();
     let mut pending: Vec<(String, String, i64)> = Vec::new();
-    central.scan(args.duration(), |f| {
+    central.scan(args.duration(), None, |f| {
         if listed.contains(&f.id) || f.rssi == NO_RSSI {
             return false;
         }
@@ -174,8 +174,8 @@ fn connected_server(central: &Central, target: Option<&str>) -> Option<(Found, S
     None
 }
 
-/// How long the scan looks for a server by name before the client tries
-/// the device it had under that name last time without hearing it.
+/// How long the scan looks for a server by name before the client also
+/// tries the device it had under that name last time without hearing it.
 const QUICK_SCAN: Duration = Duration::from_secs(5);
 
 /// The server with a name, connected, and its INFO: one that advertises
@@ -183,58 +183,65 @@ const QUICK_SCAN: Duration = Duration::from_secs(5);
 /// it while its name is not heard. If a short scan ends with neither, the
 /// device this client had under the name last time is connected to without
 /// waiting for its advertisement (a server may not advertise right after a
-/// link went down). INFO tells whether it is the server; if not, the scan
-/// goes on without that device.
+/// link went down, or not be heard), while the scan goes on. INFO tells
+/// whether it is the server; if not, the scan goes on without that device.
+///
+/// All of this ends with the scan time. A server whose link is up by then
+/// has the usual time to give its INFO.
 fn by_name(central: &Central, wanted: &str, scan_timeout: Duration) -> io::Result<(Found, String)> {
     if let Some(c) = connected_server(central, Some(wanted)) {
         return Ok(c);
     }
     let known = crate::cache::device_of(wanted);
-    let mut unheard = known.clone();
+    let mut unheard = known.as_deref().and_then(|id| central.known(id));
+    let mut short = unheard.is_some();
     let mut search = Search::new(wanted);
-    // Only scanning uses this time up, not a server that was the wrong one.
+    // Only searching uses this time up, not a server that was the wrong one.
     let mut left = scan_timeout;
     loop {
-        let short = unheard.is_some();
+        let limit = if short { QUICK_SCAN.min(left) } else { left };
+        let direct = if short { None } else { unheard.take() };
+        if let Some(d) = &direct {
+            log::debug!("{wanted}: not heard, trying the known device {}", d.id);
+        }
+        // An error is final only once the known device had its try.
+        let early = short || direct.is_some();
         let start = Instant::now();
-        let heard = central.scan(if short { QUICK_SCAN.min(left) } else { left }, |f| {
+        let found = central.scan(limit, direct.as_ref(), |f| {
             let remembered = known.as_ref() == Some(&f.id)
                 || f.gap_name.as_deref().is_some_and(|n| name::same(n, wanted));
             search.hears(&f.id, f.local_name.as_deref(), remembered)
         })?;
         left = left.saturating_sub(start.elapsed());
-        let in_range = heard.is_some();
-        if let Some(f) = heard.as_ref().filter(|f| f.local_name.is_none()) {
-            log::debug!(
-                "{}: CoreBluetooth has the name {:?}, the devices file {known:?}",
-                f.id,
-                f.gap_name
-            );
-        }
-        let direct = unheard.take().filter(|_| !in_range);
-        if let Some(id) = &direct {
-            log::debug!("{wanted}: not heard, trying the known device {id}");
-        }
-        let Some(found) = heard.or_else(|| direct.and_then(|id| central.known(&id))) else {
+        short = false;
+        let Some(found) = found else {
             if left.is_zero() {
                 return Err(io::Error::other(search.not_found()));
             }
             continue;
         };
+        let heard = direct.is_none_or(|d| d.id != found.id);
+        log::debug!(
+            "{}: advertised name {:?}, CoreBluetooth's {:?}, in the devices file {known:?}",
+            found.id,
+            found.local_name,
+            found.gap_name
+        );
         match read_info(central, &found) {
             Ok(info) => match check_name(&info, &found.id, Some(wanted)) {
                 // Not heard at all: only its INFO can say who it is.
-                Ok(()) if in_range || protocol::info_name(&info).is_some() => {
+                Ok(()) if heard || protocol::info_name(&info).is_some() => {
                     return Ok((found, info));
                 }
                 Ok(()) => log::debug!("{wanted}: known device {} has no name", found.id),
                 Err(other) => {
                     log::debug!("{other}; scanning on");
                     central.disconnect(&found.peripheral);
+                    unheard = unheard.filter(|d| d.id != found.id);
                     search.is_other(&other.id, &other.name);
                 }
             },
-            Err(e) if short => log::debug!("{wanted}: device {}: {e}", found.id),
+            Err(e) if early => log::debug!("{wanted}: device {}: {e}", found.id),
             Err(e) => return Err(e),
         }
     }
@@ -339,7 +346,7 @@ fn open(
 fn scan_for(central: &Central, id: Option<&str>, scan_timeout: Duration) -> io::Result<Found> {
     let mut search = id.map(Search::new);
     central
-        .scan(scan_timeout, |f| {
+        .scan(scan_timeout, None, |f| {
             if let Some(s) = &mut search {
                 s.hears(&f.id, f.local_name.as_deref(), false);
             }
