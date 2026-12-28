@@ -239,6 +239,7 @@ fn connects_by_name_to_the_device_listed() {
         "{out}"
     );
     assert!(out.contains("ARG<HostKeyAlias=blessh-garage-pi>"), "{out}");
+    assert!(out.contains("ARG<ControlPath=none>"), "{out}");
     assert!(!out.contains("User="), "{out}");
     assert!(
         out.contains("TTY<icanon>") && out.contains("TTY<echo>"),
