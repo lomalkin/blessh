@@ -173,9 +173,13 @@ jobs:
   # is enough) and BLESSH_SIGN_P12_PASSWORD the program is signed with that
   # identity, so that macOS keeps the Bluetooth permission across updates;
   # otherwise it is signed ad hoc (docs/development.md, "Releases").
+  #
+  # On an Intel Mac: GitHub is short of arm64 ones, and a job that gets none
+  # in 15 minutes is given up. System, Xcode and SDK are those of macos-15.
+  # The unit tests run as x86_64 there; the arm64 half is built, not started.
   macos:
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       HAS_SIGN_KEY: ${{ secrets.BLESSH_SIGN_P12 != '' }}
     steps:
