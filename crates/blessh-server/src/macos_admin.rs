@@ -202,21 +202,10 @@ fn status() -> i32 {
         }
     }
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
-    if sshd {
-        check(
-            "sshd job",
-            &format!("127.0.0.1 port {SSHD_PORT}"),
-            Level::Ok,
-            "",
-        );
-    } else {
-        check(
-            "sshd job",
-            "not installed",
-            Level::Note,
-            "blessh server enable",
-        );
-    }
+    println!(
+        "{}",
+        sshd_job_check(sshd, running.is_some() || starts_at_login())
+    );
     check(
         "Visible",
         "also in device lists",
@@ -312,6 +301,30 @@ fn starts_at_login() -> bool {
                 .exists()
         })
     })
+}
+
+/// The line of the sshd job. Without the job a server that is set up runs
+/// and refuses every session, so there it is a failure.
+fn sshd_job_check(installed: bool, server_set_up: bool) -> String {
+    use crate::report::{check_line, Level};
+    if installed {
+        let state = format!("127.0.0.1 port {SSHD_PORT}");
+        check_line("sshd job", &state, Level::Ok, "")
+    } else if server_set_up {
+        check_line(
+            "sshd job",
+            "not installed",
+            Level::Fail,
+            "sessions are refused; blessh server enable",
+        )
+    } else {
+        check_line(
+            "sshd job",
+            "not installed",
+            Level::Note,
+            "blessh server enable",
+        )
+    }
 }
 
 /// The Bluetooth and Server lines of status while the user is logged out.
@@ -486,5 +499,13 @@ mod tests {
         assert!(server.contains("stopped") && server.contains("FAIL"));
         let [_, server] = logged_out_checks(false);
         assert!(server.contains("off") && server.contains("NOTE"));
+    }
+
+    #[test]
+    fn a_missing_sshd_job_fails_only_where_the_server_is_set_up() {
+        assert!(sshd_job_check(true, true).contains("OK"));
+        let refusing = sshd_job_check(false, true);
+        assert!(refusing.contains("FAIL") && refusing.contains("sessions are refused"));
+        assert!(sshd_job_check(false, false).contains("NOTE"));
     }
 }
