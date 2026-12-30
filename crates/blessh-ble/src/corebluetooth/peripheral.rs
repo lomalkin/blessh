@@ -281,7 +281,7 @@ impl Peripheral {
                                 return r;
                             }
                         }
-                        CBManagerState::PoweredOff => return Err(io::Error::other("Bluetooth is off")),
+                        CBManagerState::PoweredOff => return Err(io::Error::other("Bluetooth is off; switch it on in System Settings, Bluetooth")),
                         CBManagerState::Unauthorized => {
                             return Err(io::Error::other(
                                 "Bluetooth access is not allowed for this program (System Settings, Privacy & Security, Bluetooth)",
