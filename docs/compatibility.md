@@ -1,8 +1,8 @@
 # What clients rely on
 
-Installed clients (ConnectBot blessh on Android, blessh on Linux, later
-macOS, iOS and web clients) must keep working with newer servers, and the
-other way round, and so must other implementations. The specification is
+Installed clients (ConnectBot blessh on Android, blessh on Linux and
+macOS) must keep working with newer servers, and the other way round, and
+so must other implementations. The specification is
 [protocol.md](protocol.md); this page lists what a change must not break,
 and how the protocol grows. It holds from blessh 0.2.0, the first release
 under this name; what came before is not counted.

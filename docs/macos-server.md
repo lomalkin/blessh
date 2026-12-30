@@ -29,8 +29,8 @@ has to stay awake: on power with sleep switched off in System Settings,
 or `caffeinate -s` for the time it is needed. The
 server uses the L2CAP channel only (the GATT stream is not available on
 macOS yet; INFO says `gatt=0`, see [protocol.md](protocol.md#gatt-service)),
-so it needs clients with L2CAP: Linux, macOS, Android 10 and
-later, iOS.
+so it needs clients with L2CAP: Linux, macOS, and Android 10 and
+later. Android 7 to 9 cannot connect to it.
 
 `enable` does, leaving alone what is already in place:
 

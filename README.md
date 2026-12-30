@@ -35,11 +35,11 @@ between `ssh` and `sshd`, with your keys and settings.
 * **Minimal changes to the system.** The Bluetooth stack is not
   reconfigured and other Bluetooth devices keep working; there is nothing
   to configure. On macOS no blessh code runs as root.
-* **Any client, any server.** Every client works with every server on
-  every platform. The [protocol](docs/protocol.md) is the specification
-  they all follow, open to other implementations, and it only grows in
-  ways that keep installed clients working
-  ([compatibility.md](docs/compatibility.md)).
+* **Any client, any server.** One [protocol](docs/protocol.md) for every
+  platform, open to other implementations; it only grows in ways that keep
+  installed clients working ([compatibility.md](docs/compatibility.md)).
+  A few pairs cannot connect yet: Android 7 to 9 to a Mac, for example
+  ([known limits](docs/client.md#known-limits)).
 
 ## Platforms
 
@@ -47,8 +47,8 @@ between `ssh` and `sshd`, with your keys and settings.
 |---|---|---|
 | Linux: Debian, Ubuntu, Raspberry Pi OS (BlueZ 5.55 or later) | yes | yes |
 | macOS | yes | yes |
-| Android 7 and later | — | [ConnectBot blessh](https://github.com/lomalkin/connectbot-blessh) ([releases](https://github.com/lomalkin/connectbot-blessh/releases)); L2CAP from Android 10, GATT stream before |
-| iOS, Windows, web | — | planned |
+| Android 7 and later | — | [ConnectBot blessh](https://github.com/lomalkin/connectbot-blessh) ([releases](https://github.com/lomalkin/connectbot-blessh/releases)); L2CAP from Android 10; the GATT stream before, which a macOS server does not have yet |
+| iOS, Windows, web | — | not yet |
 
 # Installing
 
