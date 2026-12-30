@@ -4,7 +4,14 @@
 //! LE link with a minimal ATT client for reading the server's INFO without
 //! bluetoothd's GATT client.
 
-use std::{io, os::fd::AsRawFd, sync::Arc, time::Duration};
+use std::{
+    io,
+    os::fd::{AsRawFd, RawFd},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use blessh_core::{
     bridge::{PacketRx, PacketTx},
@@ -16,6 +23,7 @@ use bluer::{
     Address, AddressType,
 };
 use log::debug;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Packets the peer writes to the RX characteristic (AcquireWrite socket).
 pub struct GattRx(pub CharacteristicReader);
@@ -59,6 +67,93 @@ pub async fn l2cap_listen(
     sock.listen(backlog)
 }
 
+/// An open L2CAP channel: bluer's stream, except that reading it ends when
+/// the channel is closed without an error.
+///
+/// The kernel closes a channel itself when the data on it is malformed, for
+/// example after a lost packet, and then leaves no error on the socket and
+/// no end of file: `recv` says EAGAIN for ever while poll reports a hang-up,
+/// and bluer's stream reads again and again at full CPU.
+pub struct Channel(Stream);
+
+impl Channel {
+    pub fn new(stream: Stream) -> Self {
+        Self(stream)
+    }
+
+    /// The MTU for sending.
+    pub fn send_mtu(&self) -> io::Result<u16> {
+        self.0.as_ref().send_mtu()
+    }
+}
+
+impl AsyncRead for Channel {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        // bluer's loop comes back here as well: tokio's budget for one task
+        // ends it after some rounds.
+        let read = Pin::new(&mut self.0).poll_read(cx, buf);
+        let fd = self.0.as_raw_fd();
+        if read.is_ready() || !hung_up(fd) {
+            return read;
+        }
+        // Nothing arrives after a hang-up, so what this finds is final: data
+        // or an error that came just now, or nothing, which is the end. A
+        // write gets ENOTCONN from the kernel then.
+        Poll::Ready(match recv_now(fd, buf) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                Err(io::Error::from_raw_os_error(libc::ENOTCONN))
+            }
+            r => r,
+        })
+    }
+}
+
+impl AsyncWrite for Channel {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// Whether poll reports a hang-up of the socket now.
+fn hung_up(fd: RawFd) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd; a timeout of 0 does not wait.
+    let r = unsafe { libc::poll(&mut p, 1, 0) };
+    r > 0 && p.revents & libc::POLLHUP != 0
+}
+
+/// Reads what the socket has, without waiting.
+fn recv_now(fd: RawFd, buf: &mut ReadBuf<'_>) -> io::Result<()> {
+    let free = buf.initialize_unfilled();
+    // SAFETY: the pointer is valid for the given length.
+    let n = unsafe { libc::recv(fd, free.as_mut_ptr().cast(), free.len(), libc::MSG_DONTWAIT) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buf.advance(n as usize);
+    Ok(())
+}
+
 /// Opens a channel to `peer` from the adapter with address `local` and waits
 /// until it is connected: bluer's connect returns while the connection is
 /// still in progress (SO_ERROR is 0 then as well), so readiness is checked
@@ -70,7 +165,7 @@ pub async fn l2cap_connect(
     psm: u16,
     recv_mtu: u16,
     timeout: Duration,
-) -> io::Result<Stream> {
+) -> io::Result<Channel> {
     let sock = Socket::<Stream>::new_stream()?;
     sock.set_security(no_security())?;
     sock.set_recv_mtu(recv_mtu)?;
@@ -81,7 +176,7 @@ pub async fn l2cap_connect(
             stream.as_ref().send_mtu().is_ok()
         })
         .await?;
-        Ok::<_, io::Error>(stream)
+        Ok::<_, io::Error>(Channel::new(stream))
     };
     tokio::time::timeout(timeout, connect)
         .await
@@ -433,5 +528,87 @@ pub fn power_hint(adapter: &str) -> String {
             .into()
     } else {
         "switch it on with `bluetoothctl power on`; if that fails, reboot".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::{fd::IntoRawFd, unix::net::UnixDatagram};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    /// A channel on a datagram socket, and the socket's other end. After
+    /// `shutdown` such a socket behaves as an L2CAP socket that the kernel
+    /// closed without an error: poll reports a hang-up, recv says EAGAIN.
+    fn channel() -> (Channel, UnixDatagram, UnixDatagram) {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        let same = a.try_clone().unwrap();
+        // SAFETY: the descriptor is open and given away here.
+        let stream = unsafe { Stream::from_raw_fd(a.into_raw_fd()) }.unwrap();
+        (Channel::new(stream), same, b)
+    }
+
+    async fn read(c: &mut Channel) -> io::Result<Vec<u8>> {
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(SOON, c.read(&mut buf))
+            .await
+            .expect("the read does not end")?;
+        Ok(buf[..n].to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_channel_closed_without_an_error_ends() {
+        let (mut c, sock, peer) = channel();
+        // Closed while a read waits, after the last data was read.
+        peer.send(b"last words").unwrap();
+        assert_eq!(read(&mut c).await.unwrap(), b"last words");
+        let reader = tokio::spawn(async move { (read(&mut c).await, c) });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!reader.is_finished());
+        sock.shutdown(std::net::Shutdown::Both).unwrap();
+        let e = sock.recv(&mut [0u8; 8]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        let (end, mut c) = reader.await.unwrap();
+        let e = end.unwrap_err();
+        assert!(is_link_end(&e), "{e}");
+        assert_eq!(link_end_reason(&e), "channel already closed");
+        // And for whoever reads it again.
+        assert!(is_link_end(&read(&mut c).await.unwrap_err()));
+    }
+
+    #[tokio::test]
+    async fn what_arrived_before_the_close_is_read_first() {
+        let (mut c, sock, peer) = channel();
+        peer.send(b"one").unwrap();
+        peer.send(b"two").unwrap();
+        sock.shutdown(std::net::Shutdown::Both).unwrap();
+        // Also when the task may not read any more in this round.
+        let (first, second) = tokio::spawn(async move {
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::coop::consume_budget().await;
+            }
+            let first = read(&mut c).await.unwrap();
+            let second = read(&mut c).await.unwrap();
+            assert!(is_link_end(&read(&mut c).await.unwrap_err()));
+            (first, second)
+        })
+        .await
+        .unwrap();
+        assert_eq!((&first[..], &second[..]), (&b"one"[..], &b"two"[..]));
+    }
+
+    #[tokio::test]
+    async fn an_open_channel_waits_for_data() {
+        let (mut c, _sock, peer) = channel();
+        let mut buf = [0u8; 8];
+        let quiet = tokio::time::timeout(Duration::from_millis(50), c.read(&mut buf)).await;
+        assert!(quiet.is_err());
+        peer.send(b"data").unwrap();
+        assert_eq!(read(&mut c).await.unwrap(), b"data");
+        c.write_all(b"back").await.unwrap();
+        assert_eq!(peer.recv(&mut buf).unwrap(), 4);
     }
 }

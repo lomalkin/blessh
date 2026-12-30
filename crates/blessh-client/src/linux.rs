@@ -1094,7 +1094,7 @@ fn channel_line(send: u16, receive: u16, usual: u16, chosen: Chosen) -> String {
 /// What `open_channel` came to.
 enum Opened {
     /// A channel that passed the handshake, and its transport line.
-    Channel(bluer::l2cap::Stream, String),
+    Channel(bluez::Channel, String),
     /// No channel passed, and what a user is told if nothing else is left.
     None { why: String },
 }
@@ -1198,7 +1198,7 @@ async fn open_channel(
                     None if hinted => Chosen::Hinted,
                     None => Chosen::Default,
                 };
-                let send = stream.as_ref().send_mtu().unwrap_or(0);
+                let send = stream.send_mtu().unwrap_or(0);
                 let line = channel_line(send, mtu, args.l2cap_mtu, chosen);
                 return Ok(Opened::Channel(stream, line));
             }
@@ -1223,7 +1223,7 @@ fn say_link_lost() {
 }
 
 /// Relays stdin/stdout over the L2CAP channel; returns the exit code.
-async fn relay_channel(stream: bluer::l2cap::Stream) -> Result<i32> {
+async fn relay_channel(stream: bluez::Channel) -> Result<i32> {
     let stdio = bridge::stdio()?;
     let out = relay::run(stream, stdio, bluez::is_link_end, stop_signal()?).await?;
     debug!(
