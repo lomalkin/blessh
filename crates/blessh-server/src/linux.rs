@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use blessh_ble::bluez::{self, GattRx, GattTx};
+use blessh_ble::bluez::{self, Channel, GattRx, GattTx};
 use blessh_core::{
     bridge::{self, BridgeError, Outcome, PacketTx},
     channel,
@@ -32,7 +32,7 @@ use bluer::{
         },
         CharacteristicReader, CharacteristicWriter,
     },
-    l2cap::{SocketAddr, Stream, StreamListener},
+    l2cap::{SocketAddr, StreamListener},
     Adapter, AdapterEvent, AdapterProperty, Address, AddressType, DeviceEvent, DeviceProperty,
     SessionEvent,
 };
@@ -1509,6 +1509,7 @@ async fn accept_loop(
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
+                let stream = Channel::new(stream);
                 let guard = ChannelGuard::new(&sessions, peer.addr, &adapter, &shutdown);
                 let (args, sessions, shutdown) = (args.clone(), sessions.clone(), shutdown.clone());
                 tokio::spawn(async move {
@@ -1528,7 +1529,7 @@ async fn accept_loop(
 /// the session socket. Logged like a GATT session, with the same id in the
 /// session unit's journal.
 async fn run_l2cap_session(
-    mut stream: Stream,
+    mut stream: Channel,
     peer: SocketAddr,
     args: Args,
     sessions: Shared,
@@ -1551,7 +1552,7 @@ async fn run_l2cap_session(
     };
     let id = session::new_id();
     let started = Instant::now();
-    let mtu = stream.as_ref().send_mtu().unwrap_or(0);
+    let mtu = stream.send_mtu().unwrap_or(0);
     info!("{addr}: session {id}: client connected (l2cap, {address_type} address, MTU {mtu})");
     if !hello.is_spoken() {
         info!(
