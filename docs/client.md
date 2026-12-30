@@ -113,7 +113,7 @@ Host my-pi-ble
 A session lives as long as its Bluetooth link. When the link goes away,
 the session ends on the server and what ran in it is stopped, as with ssh
 over a network. To keep a shell across that, run `tmux` (or `screen`) on
-the server:
+the server (Raspberry Pi OS comes without it: `sudo apt install tmux`):
 
 ```
 blessh -t alice@my-pi tmux new -A -s main

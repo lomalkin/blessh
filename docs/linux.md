@@ -177,9 +177,11 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
   `sudo ssh-keygen -A` makes them.
 * A 64-bit system (`arm64`, `amd64`); 32-bit Raspberry Pi OS is not
   supported yet.
-* The kernel's Bluetooth drivers. Cloud and minimal images often leave
-  them out (on Ubuntu they are in `linux-modules-extra`); blessh then
-  finds no adapter.
+* The kernel's Bluetooth drivers and the controller's firmware. Cloud and
+  minimal images often leave them out, and blessh then finds no adapter. On
+  Ubuntu 24.04 the drivers are in `linux-modules-extra`; Ubuntu 26.04 has
+  them, but not all firmware (for a Realtek adapter:
+  `linux-firmware-realtek`).
 * A kernel with LE L2CAP connection-oriented channels: any current one.
   Before Linux 6.10 the kernel grants receive credits without regard to
   the socket buffer, which only matters when sshd stops reading.

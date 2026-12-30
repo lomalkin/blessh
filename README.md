@@ -161,14 +161,14 @@ With that entry `my-pi` is a host like any other for `ssh`, `scp`, `sftp`,
 ```
 scp notes.txt my-pi:
 rsync -av --partial ./site/ my-pi:site/      # goes on after a break
-ssh-copy-id my-pi
+ssh-copy-id my-pi                            # no key yet? first: ssh-keygen -t ed25519
 ```
 
 ![scp copies a file to the board through blessh; blessh runs ls there to show it](docs/demo/copy.gif)
 
 Without an entry, `rsync -av --partial -e blessh ./site/ alice@my-pi:site/`
-works as well. BLE is slow, tens of KB/s at best: fine for a terminal and
-small files.
+works as well. BLE is slow, tens of KB/s at best and a few when sending to a
+Pi Zero 2 W: fine for a terminal and small files.
 
 A board without a network can go out through the machine blessh runs on:
 `-R` gives the board a SOCKS proxy that leads there.
