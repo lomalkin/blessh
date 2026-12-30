@@ -45,7 +45,7 @@ name, for example hci1, or by address); BLESSH_PROXY_ARGS adds options to `bless
 example `--gatt`).
 
 `blessh server` serves this machine over BLE; `blessh server --help` says
-how. To reach a host named scan, proxy or server, give a user
+how. To reach a host named scan, proxy, server or help, give a user
 (`user@server`) or put `--` before it.
 
 `blessh scan --help` and `blessh proxy --help` list their options.";

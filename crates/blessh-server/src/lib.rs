@@ -33,7 +33,9 @@ Commands:
   status    show whether the server runs and under which name
   run       run the server in the foreground (what the service runs)
 
-`blessh server run --help` lists the server's options.";
+`blessh server run --help` lists the server's options.
+
+To reach a host named \"server\": `blessh user@server` or `blessh -- server`.";
 
 /// The commands of `blessh server`; any other word after `blessh server`
 /// is an ssh command for a host named "server".

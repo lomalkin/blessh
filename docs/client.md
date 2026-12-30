@@ -22,8 +22,8 @@ fingerprint on the first connection. It also turns on ssh compression
 (`-o Compression=no` turns it off) and keeps out of ssh's shared
 connections ([below](#shared-connections-controlmaster)). The user is
 ssh's choice: `user@`, `-l`, `User` in `~/.ssh/config` for the server's
-name, else the current user. To reach a host named `scan`, `proxy` or
-`server`, give a user (`alice@server`) or put `--` before it.
+name, else the current user. To reach a host named `scan`, `proxy`,
+`server` or `help`, give a user (`alice@server`) or put `--` before it.
 
 The same works from `ssh_config`:
 
@@ -37,6 +37,8 @@ With that entry the server is a host like any other for `scp`, `sftp`,
 `rsync` and `ssh-copy-id` (`scp notes.txt my-pi:`). Without it, name
 `blessh` as their ssh program: `scp -S blessh notes.txt alice@my-pi:`,
 `sftp -S blessh alice@my-pi`, `rsync -e blessh notes.txt alice@my-pi:`.
+`rsync -e blessh`, and git with `blessh` as its ssh command, need the
+`alice@` for a server that has one of the four names above.
 A megabyte takes from half a minute to a few minutes, depending on
 the two controllers; `rsync --partial` goes on where a broken transfer
 stopped.
