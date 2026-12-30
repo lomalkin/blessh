@@ -204,10 +204,12 @@ fn policy(dump: &str) -> String {
     } else {
         "no"
     };
-    let mut p = format!(
-        "as network SSH: passwords {pw}, root {}",
-        sshd_value(dump, "permitrootlogin").unwrap_or("?")
-    );
+    let root = match sshd_value(dump, "permitrootlogin") {
+        // Read as "needs no password" by who does not know the setting.
+        Some("without-password" | "prohibit-password") => "by key only",
+        v => v.unwrap_or("?"),
+    };
+    let mut p = format!("as network SSH: passwords {pw}, root {root}");
     for (key, name) in [
         ("allowusers", "AllowUsers"),
         ("allowgroups", "AllowGroups"),
@@ -576,7 +578,7 @@ fn check_sshd() -> (bool, Option<String>) {
             "sshd configuration",
             "not checked",
             Level::Note,
-            "sudo blessh server status",
+            "needs root: sudo blessh server status",
         );
         return (true, None);
     }
@@ -608,6 +610,10 @@ fn check_sshd() -> (bool, Option<String>) {
     (true, output(SSHD, &["-T", "-f", SSHD_CONFIG]))
 }
 
+/// What to do about a server that is on and does not run; "Logs" is a line
+/// below the table.
+const SERVER_STOPPED: &str = "sudo systemctl start blessh-server; see Logs";
+
 fn check_units(adapter_ok: bool) -> bool {
     let enabled = unit_state("is-enabled", "blessh-server.service");
     let active = unit_state("is-active", "blessh-server.service") == "active";
@@ -620,12 +626,7 @@ fn check_units(adapter_ok: bool) -> bool {
             "starts serving once the adapter is on",
         ),
         ("enabled", true) => check("Server", "running", Level::Ok, ""),
-        ("enabled", false) => check(
-            "Server",
-            "not running",
-            Level::Fail,
-            "journalctl -u blessh-server",
-        ),
+        ("enabled", false) => check("Server", "not running", Level::Fail, SERVER_STOPPED),
         (_, true) => check(
             "Server",
             "running, not at boot",
@@ -952,6 +953,7 @@ mod tests {
             CONTROLLER_SILENT,
             RADIOS_AT_BOOT,
             NO_SYSTEM_CONFIG,
+            SERVER_STOPPED,
             "cannot ask it (os error 97)",
         ] {
             assert!(hint.len() <= 45, "{hint}");
@@ -964,7 +966,7 @@ mod tests {
                     kbdinteractiveauthentication no\nallowusers alice bob\n";
         assert_eq!(
             policy(dump),
-            "as network SSH: passwords no, root without-password, AllowUsers alice bob"
+            "as network SSH: passwords no, root by key only, AllowUsers alice bob"
         );
         assert_eq!(
             policy("permitrootlogin no\nkbdinteractiveauthentication yes\n"),
@@ -976,7 +978,7 @@ mod tests {
                 "PermitRootLogin prohibit-password\nPasswordAuthentication yes\n\
                  KbdInteractiveAuthentication no\nAllowGroups ssh\n"
             ),
-            "as network SSH: passwords yes, root prohibit-password, AllowGroups ssh"
+            "as network SSH: passwords yes, root by key only, AllowGroups ssh"
         );
     }
 }

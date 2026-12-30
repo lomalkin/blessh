@@ -101,7 +101,7 @@ check "passwords off in sshd_config.d apply to BLE" $?
 check "AllowUsers in sshd_config.d applies to BLE" $?
 [ "$(ble maxauthtries)" = 2 ]
 check "MaxAuthTries in sshd_config.d applies to BLE" $?
-blessh server status 2>&1 | grep -q '^  Policy    as network SSH: passwords no, root [a-z-]*, AllowUsers alice$'
+blessh server status 2>&1 | grep -q '^  Policy    as network SSH: passwords no, root [a-z -]*, AllowUsers alice$'
 check "status reports passwords off and AllowUsers" $?
 
 sed -i 's/^#AllowGroups blessh/AllowGroups blessh/' /etc/blessh/sshd_config
