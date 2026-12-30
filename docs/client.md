@@ -17,8 +17,9 @@ blessh scan                        # servers in range, for scripts
 
 `blessh` runs the system ssh with a ProxyCommand of `blessh proxy` and a
 HostKeyAlias (`blessh-<name>` or `blessh-<address>`), so the server's host
-key is pinned under that name in `~/.ssh/known_hosts`; compare the
-fingerprint on the first connection. It also turns on ssh compression
+key is pinned under that name in `~/.ssh/known_hosts`; on the first
+connection compare the fingerprint with the line `Host key` of `blessh
+server status` on the server. It also turns on ssh compression
 (`-o Compression=no` turns it off) and keeps out of ssh's shared
 connections ([below](#shared-connections-controlmaster)). The user is
 ssh's choice: `user@`, `-l`, `User` in `~/.ssh/config` for the server's

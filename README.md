@@ -82,13 +82,25 @@ Raspberry Pi or a PC to log in to:
 curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh -s -- --server
 ```
 
+It ends with a table of checks. A fresh Raspberry Pi OS can start with
+Bluetooth blocked: if the table says `blocked (rfkill)`, run `sudo rfkill
+unblock bluetooth` once, it is remembered. `blessh server status` shows the
+table again. Its line `Host key` is the fingerprint that ssh shows at the
+first login.
+
 The client only:
 
 ```
 curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh
 ```
 
-With wget, `wget -qO- <the same URL> | sh` (and `-s -- --server`). The
+Without curl, which a fresh Ubuntu desktop does not have:
+
+```
+wget -qO- https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh
+```
+
+For the server with wget, end that line with `sh -s -- --server`. The
 script checks the package against the checksum it carries and installs
 it with apt; running it again installs the latest release over what is
 there. To read it first, download `install.sh` from
@@ -130,8 +142,9 @@ A board whose Wi-Fi is down, brought back from a blessh session:
 ![In a blessh session on a board whose Wi-Fi is down: a ping fails, nmcli brings the connection up, the ping answers](docs/demo/wifi.gif)
 
 `blessh` runs the system ssh, so every ssh feature works. The server's
-host key is pinned as `blessh-<name>` in `~/.ssh/known_hosts`: compare its
-fingerprint on the first connection. The user is chosen as ssh does
+host key is pinned as `blessh-<name>` in `~/.ssh/known_hosts`: on the first
+connection compare its fingerprint with the line `Host key` of `blessh
+server status` on the server. The user is chosen as ssh does
 (`user@`, `-l`, `~/.ssh/config`, else the current one). The same from
 `ssh_config`:
 
