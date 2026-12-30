@@ -220,6 +220,12 @@ for tool in curl wget; do
     rm "$T/net/$tool"
 done
 
+# The script comes through a pipe: a piece of it must not run.
+sed '$s/main.*/main/' "$T/install.sh" > "$T/cut.sh"
+sh "$T/cut.sh" --server > "$T/out" 2>&1; rc=$?
+[ $rc != 0 ] && ! grep -q '^blessh install:' "$T/out"
+check "a script cut off before its arguments does nothing" $?
+
 # Bluetooth blocked when the installer turns the server on: lifted only
 # where the system itself starts with its radios blocked and the server is
 # not on yet (stand-in files for /sys, and a systemctl that does what works

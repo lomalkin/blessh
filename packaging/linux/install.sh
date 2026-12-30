@@ -129,4 +129,5 @@ EOF
     fi
 }
 
-main "$@"
+# In braces: a script cut off in this line does not run without its arguments.
+{ main "$@"; }
