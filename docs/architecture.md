@@ -39,12 +39,17 @@ on the wire, whoever writes it, is specified in
 | macOS | yes (this repository; user session only, since macOS allows BLE to logged-in users; L2CAP clients only) | yes (this repository; L2CAP only) | L2CAP channel |
 | Android 10 and later | no | [ConnectBot blessh](https://github.com/lomalkin/connectbot-blessh) | L2CAP channel, GATT stream |
 | Android 7 to 9 | no | ConnectBot blessh | GATT stream |
-| iOS 11 and later | no | planned | L2CAP channel, GATT stream |
-| Windows | no | planned | GATT stream (no public L2CAP API) |
-| Web (Chrome, Edge) | no | planned | GATT stream (no L2CAP in Web Bluetooth) |
+| iOS 11 and later | no | not yet | L2CAP channel, GATT stream |
+| Windows | no | not yet | GATT stream (no public L2CAP API) |
+| Web (Chrome, Edge) | no | not yet | GATT stream (no L2CAP in Web Bluetooth) |
 
-Every combination works without pairing. Two things outside the protocol
-can still ask for it: BlueZ before 5.67 opens EATT to connecting phones
+A client and a server connect when they have a transport in common. Two
+pairs of this table have none: Android 7 to 9 with a macOS server, and the
+macOS client with a Linux server whose L2CAP channel is turned off
+([protocol.md](protocol.md#pairs-without-a-common-transport)).
+
+No combination needs pairing. Two things outside the protocol can still
+ask for it: BlueZ before 5.67 opens EATT to connecting phones
 (the server package turns that off, see linux.md, "Bookworm"), and
 bluetoothd on a Linux machine pairs on its own with a peer that publishes a
 GATT service requiring encryption (BLE MIDI from WirePlumber; documented,
@@ -63,8 +68,9 @@ nothing extra. The PSM is published in the INFO characteristic (`psm=`)
 and in Apple's PSM characteristic for iOS and macOS clients.
 
 **GATT stream** (fallback). BleStream v1: frames in characteristic writes
-and notifications with its own flow control. It works on every platform,
-including Web Bluetooth and Windows, at a few KB/s and one session at a
+and notifications with its own flow control. Every platform can do it,
+Web Bluetooth and Windows included, but the macOS server and client of
+blessh do not have it yet. It runs at a few KB/s and one session at a
 time, and it depends on a single ATT bearer (EATT off). It stays as the
 lowest common denominator and for clients that already exist.
 
@@ -94,7 +100,6 @@ packaging/linux        systemd units, sshd_config, D-Bus policy, sysusers,
 packaging/macos        Info.plist embedded in the program, the sshd launchd
                        job and its configuration, tarball and signing
 packaging/homebrew     the formula template for the tap
-web/                   web client (planned)
 ```
 
 On Linux one Debian package, `blessh`, holds the program and the server's
@@ -155,6 +160,9 @@ feature works unchanged.
   connection, not a device.
 
 ## Known limits
+
+Those of the design; what a user meets, and what to do about it, is in
+[client.md](client.md#known-limits).
 
 * Anyone in range can attempt logins; only sshd's policy limits them, and
   not per source. Use keys, not passwords.

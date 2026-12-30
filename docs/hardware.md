@@ -25,7 +25,7 @@ Every Linux machine below was checked as a server and as a client.
 
 | Device | System | App | Last checked | Notes |
 |---|---|---|---|---|
-| Google Pixel 2 XL | Android 11 | ConnectBot blessh r4 | 0.4.0 servers | Some connects take 10 s longer |
+| Google Pixel 2 XL | Android 11 | ConnectBot blessh r4, r5 | 0.4.0 servers | Some connects take 10 s longer |
 | Google Pixel 8 Pro | GrapheneOS (Android 17) | an early build of the app | 2026-10 | |
 | Huawei P9 | Android 8 | an early build of the app | 2026-10 | |
 | iPhone 16e | iOS 27.2 | no blessh client; a general BLE app | 0.3.1 servers | [linux.md](linux.md#iphone-and-ipad-clients) |
@@ -41,17 +41,19 @@ Every Linux machine below was checked as a server and as a client.
 * **Raspberry Pi 3 B+ and Zero 2 W: the controller can stop answering.**
   After hours of heavy use, or in the middle of a session under load, the
   controller reports "hardware error 0x00" or stops completing packets
-  (`command tx timeout` in the kernel log). Only a reboot brought it
+  (`command tx timeout` in the kernel log). A reboot brings it
   back. After a hardware error the kernel can also take the adapter down:
   `blessh server status` then shows it as off, and `bluetoothctl power
   on` does not bring it back. A controller that is silent with its
   adapter still on shows in status as well
   ([linux.md](linux.md#a-controller-that-does-not-answer)).
 * **Raspberry Pi Zero 2 W.** Downloads of 100 KB and more from one Pi
-  Zero 2 W to another stall part of the time, and so did large downloads
-  from a Mac to it (at 64 to 96 KiB); uploads and interactive sessions
-  work. It sits below blessh, in controllers without the LE Data Length
-  Extension. Raspberry Pi OS on Debian 12 needs nothing set by hand: the
+  Zero 2 W to another stall part of the time; uploads and interactive
+  sessions work. It sits below blessh: the sending board's controller stops
+  completing packets. What a Mac sends to such a board arrives whole, but
+  slowly, at 0.4 to 1 KB/s
+  ([protocol.md](protocol.md#test-vectors-for-the-choice), platform
+  notes). Raspberry Pi OS on Debian 12 needs nothing set by hand: the
   package turns off what makes BlueZ 5.66 ask phones to pair
   ([linux.md](linux.md#bookworm-bluez-566-eatt-and-pairing-requests)).
 * **Raspberry Pi 5.** As a server it passed every run. As a client its

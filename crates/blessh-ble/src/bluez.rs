@@ -409,7 +409,9 @@ pub async fn find_adapter(
     Ok(None)
 }
 
-/// Why an adapter is off, with the command that fixes it.
+/// Why an adapter is off, with the command that fixes it. An adapter that
+/// the kernel took down after its controller failed looks as if somebody
+/// had switched it off, and switching it on fails.
 pub fn power_hint(adapter: &str) -> String {
     let rfkill = std::fs::read_dir(format!("/sys/class/bluetooth/{adapter}"))
         .into_iter()
@@ -430,6 +432,6 @@ pub fn power_hint(adapter: &str) -> String {
          (on a desktop, its Bluetooth settings may block it again at login)"
             .into()
     } else {
-        "switch it on with `bluetoothctl power on`".into()
+        "switch it on with `bluetoothctl power on`; if that fails, reboot".into()
     }
 }

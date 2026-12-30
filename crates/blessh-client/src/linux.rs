@@ -173,6 +173,20 @@ impl PacketTx for RequestTx {
 /// ENOSYS) or times out.
 const LINK_ATTEMPTS: u32 = 3;
 
+/// The error for a link that could not be made. The kernel's text for a
+/// setup that failed over the air, "Function not implemented", says
+/// something else.
+fn link_failed(e: std::io::Error) -> Box<dyn Error> {
+    if e.raw_os_error() == Some(libc::ENOSYS) {
+        return format!(
+            "the Bluetooth link could not be set up ({LINK_ATTEMPTS} tries); \
+             try again, closer to the server"
+        )
+        .into();
+    }
+    e.into()
+}
+
 /// Makes the LE link and reads INFO.
 async fn probe(
     local: Address,
@@ -189,7 +203,7 @@ async fn probe(
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(link_failed(e)),
         }
     };
     match link.read_info(ATT_TIMEOUT).await {
@@ -1202,6 +1216,12 @@ async fn open_channel(
     Ok(Opened::None { why })
 }
 
+/// Says that the link is gone. The terminal is in raw mode then and the
+/// cursor anywhere, so the message brings its own line breaks.
+fn say_link_lost() {
+    eprint!("\r\nblessh: the Bluetooth link was lost\r\n");
+}
+
 /// Relays stdin/stdout over the L2CAP channel; returns the exit code.
 async fn relay_channel(stream: bluer::l2cap::Stream) -> Result<i32> {
     let stdio = bridge::stdio()?;
@@ -1213,7 +1233,7 @@ async fn relay_channel(stream: bluer::l2cap::Stream) -> Result<i32> {
     Ok(match out.end {
         End::Local | End::Cancelled | End::Peer(None) => 0,
         End::Peer(Some(e)) if e.raw_os_error() == Some(libc::ETIMEDOUT) => {
-            warn!("link lost");
+            say_link_lost();
             3
         }
         End::Peer(Some(e)) => {
@@ -1247,7 +1267,7 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
             2
         }
         Outcome::LinkLost => {
-            warn!("link lost");
+            say_link_lost();
             3
         }
     };
@@ -1257,8 +1277,8 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_name, adapter_off, channel_line, eatt_channels, is_candidate, no_adapter, protocol,
-        shared_info, transports, Chosen, DeviceLock,
+        adapter_name, adapter_off, channel_line, eatt_channels, is_busy, is_candidate, link_failed,
+        no_adapter, protocol, shared_info, transports, Chosen, DeviceLock,
     };
 
     #[test]
@@ -1294,14 +1314,28 @@ mod tests {
     #[test]
     fn an_adapter_that_is_off_says_why_and_names_the_others() {
         assert_eq!(
-            adapter_off("hci0", "switch it on with `bluetoothctl power on`", &[]),
-            "Bluetooth adapter hci0 is off: switch it on with `bluetoothctl power on`"
+            adapter_off("hci0", &blessh_ble::bluez::power_hint("none"), &[]),
+            "Bluetooth adapter hci0 is off: switch it on with `bluetoothctl power on`; \
+             if that fails, reboot"
         );
         assert_eq!(
             adapter_off("hci0", "why", &["hci1".to_owned()]),
             "Bluetooth adapter hci0 is off: why\n\
              other adapters: hci1; choose one with --adapter or BLESSH_ADAPTER"
         );
+    }
+
+    #[test]
+    fn a_link_that_cannot_be_set_up_is_reported_as_that() {
+        let text = |errno| link_failed(std::io::Error::from_raw_os_error(errno)).to_string();
+        assert_eq!(
+            text(libc::ENOSYS),
+            "the Bluetooth link could not be set up (3 tries); try again, closer to the server"
+        );
+        assert!(text(libc::ECONNREFUSED).contains("refused"));
+        // The caller waits for a link that another process makes.
+        let busy = link_failed(std::io::Error::from_raw_os_error(libc::EBUSY));
+        assert!(is_busy(busy.as_ref()));
     }
 
     #[test]

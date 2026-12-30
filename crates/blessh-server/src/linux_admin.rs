@@ -29,8 +29,8 @@ const SSHD_CONFIG: &str = "/etc/blessh/sshd_config";
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const MAIN_CONF: &str = "/etc/bluetooth/main.conf";
 const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
-const IPHONE_DOC: &str =
-    "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#iphone-and-ipad-clients";
+const RADIOS_DOC: &str =
+    "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#bluetooth-blocked-at-start";
 
 #[derive(Parser, Debug)]
 struct Args {}
@@ -130,61 +130,6 @@ fn parse_channels(main_conf: &str) -> Option<u32> {
         .next_back()
 }
 
-/// The `Client` setting in bluetoothd's main.conf (the last one wins).
-fn parse_gatt_client(main_conf: &str) -> Option<bool> {
-    main_conf
-        .lines()
-        .filter_map(|l| {
-            let (k, v) = l.trim().split_once('=')?;
-            (k.trim() == "Client").then(|| v.trim().parse().ok())?
-        })
-        .next_back()
-}
-
-/// Whether bluetoothd's command line leaves the battery plugin out:
-/// `-P`/`--noplugin` with it, or `-p`/`--plugin` without it.
-fn battery_plugin_off(args: &[String]) -> bool {
-    let lists = |short: &str, long: &str| -> Vec<String> {
-        let mut found = Vec::new();
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            let value = if a == short || a == long {
-                it.next().cloned()
-            } else if let Some(v) = a.strip_prefix(&format!("{long}=")) {
-                Some(v.to_owned())
-            } else {
-                a.strip_prefix(short)
-                    .filter(|v| !a.starts_with("--") && !v.is_empty())
-                    .map(str::to_owned)
-            };
-            found.extend(value);
-        }
-        found
-    };
-    let names = |list: &[String]| list.iter().any(|l| l.split(',').any(|n| n == "battery"));
-    let only = lists("-p", "--plugin");
-    names(&lists("-P", "--noplugin")) || (!only.is_empty() && !names(&only))
-}
-
-/// The arguments of the running bluetoothd, from /proc.
-fn bluetoothd_args() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter(|e| {
-            std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "bluetoothd")
-        })
-        .find_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-        .map(|raw| {
-            raw.split(|b| *b == 0)
-                .skip(1)
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// A keyword's value in `sshd -T` output. The keywords are in lower case
 /// up to OpenSSH 10.5 and as they are spelt in sshd_config from 10.6 on.
 fn sshd_value<'a>(dump: &'a str, key: &str) -> Option<&'a str> {
@@ -202,10 +147,12 @@ fn policy(dump: &str) -> String {
     } else {
         "no"
     };
-    let mut p = format!(
-        "as network SSH: passwords {pw}, root {}",
-        sshd_value(dump, "permitrootlogin").unwrap_or("?")
-    );
+    let root = match sshd_value(dump, "permitrootlogin") {
+        // Read as "needs no password" by who does not know the setting.
+        Some("without-password" | "prohibit-password") => "by key only",
+        v => v.unwrap_or("?"),
+    };
+    let mut p = format!("as network SSH: passwords {pw}, root {root}");
     for (key, name) in [
         ("allowusers", "AllowUsers"),
         ("allowgroups", "AllowGroups"),
@@ -266,28 +213,6 @@ fn check_eatt(bluez: Option<(u32, u32)>) {
             "the server turns it off when it starts",
         ),
         None => check("EATT", "off (kernel ECRED)", Level::Ok, ""),
-    }
-}
-
-/// bluetoothd reads the Battery Level of a device that connects; an iPhone
-/// protects it, so bluetoothd asks to pair and may then drop the link
-/// (docs/linux.md, "iPhone and iPad clients"). Returns whether that applies.
-fn check_iphone() -> bool {
-    let conf = std::fs::read_to_string(MAIN_CONF).unwrap_or_default();
-    if parse_gatt_client(&conf) == Some(false) {
-        check("iPhone clients", "GATT client off", Level::Ok, "");
-        false
-    } else if battery_plugin_off(&bluetoothd_args()) {
-        check("iPhone clients", "battery plugin off", Level::Ok, "");
-        false
-    } else {
-        check(
-            "iPhone clients",
-            "may be disconnected",
-            Level::Note,
-            "bluetoothd asks them to pair (iPhone, below)",
-        );
-        true
     }
 }
 
@@ -517,11 +442,12 @@ fn check_controller(adapter: &str) -> bool {
 /// A system that starts with its radios blocked (Raspberry Pi OS) keeps
 /// Bluetooth usable only through a state saved per device path; a kernel
 /// upgrade can lose it (docs/linux.md, "Bluetooth blocked at start").
-fn check_radios_at_boot(unblocks: bool) {
+/// Returns whether status is to say where that is explained.
+fn check_radios_at_boot(unblocks: bool) -> bool {
     let blocked = std::fs::read_to_string("/sys/module/rfkill/parameters/default_state")
         .is_ok_and(|v| v.trim() == "0");
     if !blocked {
-        return;
+        return false;
     }
     if unblocks {
         check("Radios at boot", "blocked, blessh unblocks", Level::Ok, "");
@@ -530,10 +456,14 @@ fn check_radios_at_boot(unblocks: bool) {
             "Radios at boot",
             "blocked by default",
             Level::Note,
-            "docs/linux.md, \"Bluetooth blocked at start\"",
+            RADIOS_AT_BOOT,
         );
     }
+    !unblocks
 }
+
+/// What the block at boot means for a machine whose Bluetooth works now.
+const RADIOS_AT_BOOT: &str = "an unblock is kept; a new kernel can undo it";
 
 /// What status says when the BLE configuration includes no file that
 /// exists (sshd_include.rs).
@@ -569,7 +499,7 @@ fn check_sshd() -> (bool, Option<String>) {
             "sshd configuration",
             "not checked",
             Level::Note,
-            "sudo blessh server status",
+            "needs root: sudo blessh server status",
         );
         return (true, None);
     }
@@ -601,6 +531,10 @@ fn check_sshd() -> (bool, Option<String>) {
     (true, output(SSHD, &["-T", "-f", SSHD_CONFIG]))
 }
 
+/// What to do about a server that is on and does not run; "Logs" is a line
+/// below the table.
+const SERVER_STOPPED: &str = "sudo systemctl start blessh-server; see Logs";
+
 fn check_units(adapter_ok: bool) -> bool {
     let enabled = unit_state("is-enabled", "blessh-server.service");
     let active = unit_state("is-active", "blessh-server.service") == "active";
@@ -613,12 +547,7 @@ fn check_units(adapter_ok: bool) -> bool {
             "starts serving once the adapter is on",
         ),
         ("enabled", true) => check("Server", "running", Level::Ok, ""),
-        ("enabled", false) => check(
-            "Server",
-            "not running",
-            Level::Fail,
-            "journalctl -u blessh-server",
-        ),
+        ("enabled", false) => check("Server", "not running", Level::Fail, SERVER_STOPPED),
         (_, true) => check(
             "Server",
             "running, not at boot",
@@ -730,7 +659,6 @@ fn status() -> i32 {
     let settings = crate::linux::effective(&std::fs::read_to_string(DEFAULTS).unwrap_or_default());
     let bluez = check_bluez();
     check_eatt(bluez);
-    let iphone = check_iphone();
     check_bluetooth_service();
     let names = adapters();
     let in_use = adapter_in_use(
@@ -739,7 +667,7 @@ fn status() -> i32 {
         adapter_address,
     );
     let adapter_ok = check_adapters(&names, in_use.as_deref());
-    check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
+    let radios = check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
     let (sshd_ok, dump) = check_sshd();
     let running = check_units(adapter_ok);
     let answers = match (adapter_ok, &in_use) {
@@ -796,8 +724,8 @@ fn status() -> i32 {
         &format!("{DEFAULTS}, then sudo systemctl restart blessh-server"),
     );
     info("Logs", "journalctl -u blessh-server -u 'blessh-session@*'");
-    if iphone {
-        info("iPhone", IPHONE_DOC);
+    if radios {
+        info("Radios", RADIOS_DOC);
     }
     exit_status(running, adapter_ok, answers, sshd_ok)
 }
@@ -838,35 +766,8 @@ mod tests {
     }
 
     #[test]
-    fn gatt_client() {
-        assert_eq!(parse_gatt_client("[GATT]\n#Client = true\n"), None);
-        assert_eq!(parse_gatt_client("[GATT]\nClient = false\n"), Some(false));
-        assert_eq!(
-            parse_gatt_client("Client=false\n  Client = true"),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn battery_plugin() {
-        let off = |line: &str| {
-            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-            battery_plugin_off(&args)
-        };
-        assert!(!off(""));
-        assert!(!off("--experimental -P midi"));
-        assert!(off("-P battery"));
-        assert!(off("-Pmidi,battery"));
-        assert!(off("--noplugin=battery,midi"));
-        assert!(off("--noplugin battery"));
-        assert!(off("--plugin=hog"));
-        assert!(!off("-p hog,battery"));
-        assert!(!off("--plugin=battery -d"));
-    }
-
-    #[test]
-    fn iphone_lines_fit() {
-        assert!(format!("  {:<9} {IPHONE_DOC}", "iPhone").len() <= 100);
+    fn radios_line_fits() {
+        assert!(format!("  {:<9} {RADIOS_DOC}", "Radios").len() <= 100);
     }
 
     #[test]
@@ -938,7 +839,9 @@ mod tests {
             ADAPTER_OFF,
             ADAPTER_MISSING,
             CONTROLLER_SILENT,
+            RADIOS_AT_BOOT,
             NO_SYSTEM_CONFIG,
+            SERVER_STOPPED,
             "cannot ask it (os error 97)",
         ] {
             assert!(hint.len() <= 45, "{hint}");
@@ -951,7 +854,7 @@ mod tests {
                     kbdinteractiveauthentication no\nallowusers alice bob\n";
         assert_eq!(
             policy(dump),
-            "as network SSH: passwords no, root without-password, AllowUsers alice bob"
+            "as network SSH: passwords no, root by key only, AllowUsers alice bob"
         );
         assert_eq!(
             policy("permitrootlogin no\nkbdinteractiveauthentication yes\n"),
@@ -963,7 +866,7 @@ mod tests {
                 "PermitRootLogin prohibit-password\nPasswordAuthentication yes\n\
                  KbdInteractiveAuthentication no\nAllowGroups ssh\n"
             ),
-            "as network SSH: passwords yes, root prohibit-password, AllowGroups ssh"
+            "as network SSH: passwords yes, root by key only, AllowGroups ssh"
         );
     }
 }

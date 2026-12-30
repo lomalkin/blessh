@@ -35,11 +35,11 @@ between `ssh` and `sshd`, with your keys and settings.
 * **Minimal changes to the system.** The Bluetooth stack is not
   reconfigured and other Bluetooth devices keep working; there is nothing
   to configure. On macOS no blessh code runs as root.
-* **Any client, any server.** Every client works with every server on
-  every platform. The [protocol](docs/protocol.md) is the specification
-  they all follow, open to other implementations, and it only grows in
-  ways that keep installed clients working
-  ([compatibility.md](docs/compatibility.md)).
+* **Any client, any server.** One [protocol](docs/protocol.md) for every
+  platform, open to other implementations; it only grows in ways that keep
+  installed clients working ([compatibility.md](docs/compatibility.md)).
+  A few pairs cannot connect yet: Android 7 to 9 to a Mac, for example
+  ([known limits](docs/client.md#known-limits)).
 
 ## Platforms
 
@@ -47,8 +47,11 @@ between `ssh` and `sshd`, with your keys and settings.
 |---|---|---|
 | Linux: Debian, Ubuntu, Raspberry Pi OS (BlueZ 5.55 or later) | yes | yes |
 | macOS | yes | yes |
-| Android 7 and later | — | [ConnectBot blessh](https://github.com/lomalkin/connectbot-blessh) ([releases](https://github.com/lomalkin/connectbot-blessh/releases)); L2CAP from Android 10, GATT stream before |
-| iOS, Windows, web | — | planned |
+| Android 7 and later | — | [ConnectBot blessh](https://github.com/lomalkin/connectbot-blessh) ([releases](https://github.com/lomalkin/connectbot-blessh/releases)); L2CAP from Android 10; the GATT stream before, which a macOS server does not have yet |
+| iOS, Windows, web | — | not yet |
+
+What to expect, and what to do when something does not work: [known
+limits](docs/client.md#known-limits).
 
 # Installing
 
@@ -79,13 +82,25 @@ Raspberry Pi or a PC to log in to:
 curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh -s -- --server
 ```
 
+It ends with a table of checks. A fresh Raspberry Pi OS can start with
+Bluetooth blocked: if the table says `blocked (rfkill)`, run `sudo rfkill
+unblock bluetooth` once, it is remembered. `blessh server status` shows the
+table again. Its line `Host key` is the fingerprint that ssh shows at the
+first login.
+
 The client only:
 
 ```
 curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh
 ```
 
-With wget, `wget -qO- <the same URL> | sh` (and `-s -- --server`). The
+Without curl, which a fresh Ubuntu desktop does not have:
+
+```
+wget -qO- https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh
+```
+
+For the server with wget, end that line with `sh -s -- --server`. The
 script checks the package against the checksum it carries and installs
 it with apt; running it again installs the latest release over what is
 there. To read it first, download `install.sh` from
@@ -127,8 +142,9 @@ A board whose Wi-Fi is down, brought back from a blessh session:
 ![In a blessh session on a board whose Wi-Fi is down: a ping fails, nmcli brings the connection up, the ping answers](docs/demo/wifi.gif)
 
 `blessh` runs the system ssh, so every ssh feature works. The server's
-host key is pinned as `blessh-<name>` in `~/.ssh/known_hosts`: compare its
-fingerprint on the first connection. The user is chosen as ssh does
+host key is pinned as `blessh-<name>` in `~/.ssh/known_hosts`: on the first
+connection compare its fingerprint with the line `Host key` of `blessh
+server status` on the server. The user is chosen as ssh does
 (`user@`, `-l`, `~/.ssh/config`, else the current one). The same from
 `ssh_config`:
 
@@ -145,14 +161,14 @@ With that entry `my-pi` is a host like any other for `ssh`, `scp`, `sftp`,
 ```
 scp notes.txt my-pi:
 rsync -av --partial ./site/ my-pi:site/      # goes on after a break
-ssh-copy-id my-pi
+ssh-copy-id my-pi                            # no key yet? first: ssh-keygen -t ed25519
 ```
 
 ![scp copies a file to the board through blessh; blessh runs ls there to show it](docs/demo/copy.gif)
 
 Without an entry, `rsync -av --partial -e blessh ./site/ alice@my-pi:site/`
-works as well. BLE is slow, tens of KB/s at best: fine for a terminal and
-small files.
+works as well. BLE is slow, tens of KB/s at best and a few when sending to a
+Pi Zero 2 W: fine for a terminal and small files.
 
 A board without a network can go out through the machine blessh runs on:
 `-R` gives the board a SOCKS proxy that leads there.
@@ -191,7 +207,8 @@ More: [docs/client.md](docs/client.md).
 * [docs/macos-server.md](docs/macos-server.md): the macOS server, and why
   it reaches sshd the way it does.
 * [docs/client.md](docs/client.md): the `blessh` command, transports,
-  server names, platform notes.
+  server names, [known limits](docs/client.md#known-limits), platform
+  notes.
 * [docs/SECURITY.md](docs/SECURITY.md): recommendations, threat model,
   reporting vulnerabilities.
 * [docs/architecture.md](docs/architecture.md): design, platforms and
