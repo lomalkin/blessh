@@ -34,8 +34,7 @@ without it and says so.
 `blessh server enable` (it asks for sudo) enables and starts
 `blessh-session.socket` and `blessh-server.service`, then prints what
 `blessh server status` prints: a table of checks (BlueZ version, EATT on
-Bookworm, iPhone clients, Bluetooth service and adapters, sshd
-configuration, the server, whether it shows in device lists; each OK, WARN,
+Bookworm, Bluetooth service and adapters, sshd configuration, the server, whether it shows in device lists; each OK, WARN,
 FAIL or NOTE with what to do), the name, the SSH host key fingerprint and
 the login policy BLE sessions get. `blessh server status` checks sshd's view
 of its configuration only as root (`sudo blessh server status`). The
@@ -334,9 +333,8 @@ pairing prompt. What follows depends on the BlueZ version:
 | 5.66 | Raspberry Pi OS (Debian 12) | the pairing attempt repeats about once a second and the link ends after about 26 seconds |
 
 The blessh server takes no part in this exchange: any BLE app on the phone
-that connects to the machine sees the same. `blessh server status` says
-whether it applies to this machine. Android, Linux and macOS clients are
-not affected.
+that connects to the machine sees the same. `blessh server status` does not
+check for it. Android, Linux and macOS clients are not affected.
 
 Two settings stop it. Both change bluetoothd for the whole machine, so the
 package applies neither:
