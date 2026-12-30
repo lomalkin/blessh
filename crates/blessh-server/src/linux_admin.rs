@@ -31,6 +31,8 @@ const MAIN_CONF: &str = "/etc/bluetooth/main.conf";
 const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
 const IPHONE_DOC: &str =
     "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#iphone-and-ipad-clients";
+const RADIOS_DOC: &str =
+    "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#bluetooth-blocked-at-start";
 
 #[derive(Parser, Debug)]
 struct Args {}
@@ -517,11 +519,12 @@ fn check_controller(adapter: &str) -> bool {
 /// A system that starts with its radios blocked (Raspberry Pi OS) keeps
 /// Bluetooth usable only through a state saved per device path; a kernel
 /// upgrade can lose it (docs/linux.md, "Bluetooth blocked at start").
-fn check_radios_at_boot(unblocks: bool) {
+/// Returns whether status is to say where that is explained.
+fn check_radios_at_boot(unblocks: bool) -> bool {
     let blocked = std::fs::read_to_string("/sys/module/rfkill/parameters/default_state")
         .is_ok_and(|v| v.trim() == "0");
     if !blocked {
-        return;
+        return false;
     }
     if unblocks {
         check("Radios at boot", "blocked, blessh unblocks", Level::Ok, "");
@@ -530,10 +533,14 @@ fn check_radios_at_boot(unblocks: bool) {
             "Radios at boot",
             "blocked by default",
             Level::Note,
-            "docs/linux.md, \"Bluetooth blocked at start\"",
+            RADIOS_AT_BOOT,
         );
     }
+    !unblocks
 }
+
+/// What the block at boot means for a machine whose Bluetooth works now.
+const RADIOS_AT_BOOT: &str = "an unblock is kept; a new kernel can undo it";
 
 /// What status says when the BLE configuration includes no file that
 /// exists (sshd_include.rs).
@@ -739,7 +746,7 @@ fn status() -> i32 {
         adapter_address,
     );
     let adapter_ok = check_adapters(&names, in_use.as_deref());
-    check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
+    let radios = check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
     let (sshd_ok, dump) = check_sshd();
     let running = check_units(adapter_ok);
     let answers = match (adapter_ok, &in_use) {
@@ -796,6 +803,9 @@ fn status() -> i32 {
         &format!("{DEFAULTS}, then sudo systemctl restart blessh-server"),
     );
     info("Logs", "journalctl -u blessh-server -u 'blessh-session@*'");
+    if radios {
+        info("Radios", RADIOS_DOC);
+    }
     if iphone {
         info("iPhone", IPHONE_DOC);
     }
@@ -865,8 +875,10 @@ mod tests {
     }
 
     #[test]
-    fn iphone_lines_fit() {
-        assert!(format!("  {:<9} {IPHONE_DOC}", "iPhone").len() <= 100);
+    fn addresses_fit() {
+        for (key, doc) in [("iPhone", IPHONE_DOC), ("Radios", RADIOS_DOC)] {
+            assert!(format!("  {key:<9} {doc}").len() <= 100, "{key}");
+        }
     }
 
     #[test]
@@ -938,6 +950,7 @@ mod tests {
             ADAPTER_OFF,
             ADAPTER_MISSING,
             CONTROLLER_SILENT,
+            RADIOS_AT_BOOT,
             NO_SYSTEM_CONFIG,
             "cannot ask it (os error 97)",
         ] {

@@ -212,7 +212,9 @@ Bluetooth device another path (seen between 6.12 and 6.18), for which
 nothing is saved: after the reboot into the new kernel Bluetooth is
 blocked, and so is the way in over BLE. One `sudo rfkill unblock
 bluetooth` is remembered from then on. On such a system status has the
-line `Radios at boot: blocked by default`.
+line `Radios at boot  blocked by default`, also while Bluetooth works: it
+is the rule for a device for which nothing is saved, and does not mean that
+the next boot blocks Bluetooth.
 
 Where BLE is the way into the machine, `BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes`
 in `/etc/default/blessh` lifts a soft block each time the server starts,
