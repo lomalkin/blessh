@@ -26,6 +26,12 @@ ssh's choice: `user@`, `-l`, `User` in `~/.ssh/config` for the server's
 name, else the current user. To reach a host named `scan`, `proxy`,
 `server` or `help`, give a user (`alice@server`) or put `--` before it.
 
+The prefix `blessh-` keeps these keys apart from the network's: the same
+name can mean one machine over Bluetooth and another over the network. If
+the key is already known from the network, ssh says so on the first
+connection (`This host key is known by the following other
+names/addresses`). That is as good as comparing the fingerprint.
+
 The same works from `ssh_config`:
 
 ```
