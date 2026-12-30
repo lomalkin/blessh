@@ -266,7 +266,7 @@ adapter off and on helps for a while.
 
 blessh does not reset a controller: that belongs to the system, and to
 whoever looks after its hardware. On the boards tested here a reboot
-brought the controller back, and nothing less did.
+brought the controller back.
 
 ## Desktop systems
 
