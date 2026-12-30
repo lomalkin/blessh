@@ -14,7 +14,7 @@
 use std::{
     future::Future,
     os::unix::process::CommandExt,
-    process::Command,
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -34,7 +34,9 @@ Runs the system ssh over Bluetooth Low Energy: `server` is the name a
 blessh server advertises or its Bluetooth address (AA:BB:CC:DD:EE:FF).
 Everything else is passed to ssh, together with a ProxyCommand that runs
 `blessh proxy`, a HostKeyAlias for the server's host key, Compression=yes
-and ControlPath=none; the last three can be set on the command line.
+and ControlPath=none; the last three can be set on the command line. An
+ssh that hides the rhythm of typing is told to do it with fewer packets,
+unless ObscureKeystrokeTiming is set there or in ssh's configuration.
 
 Without a server, blessh lists the servers in range on a terminal and
 connects to the one whose key you press (1-9, then a-z); 0, q or Esc
@@ -336,6 +338,41 @@ pub fn names_user(args: &[String]) -> bool {
     false
 }
 
+/// How ssh hides the rhythm of typing in blessh's sessions. By default it
+/// sends a packet every 20 ms, and the server answers each: that fills a slow
+/// link, and packets both ways at once can hang the Bluetooth controller of
+/// small Raspberry Pi boards.
+const KEYSTROKE_TIMING: &str = "interval:100";
+
+/// What ssh makes of these arguments and its configuration files, as
+/// `ssh -G` prints it.
+pub fn ssh_settings(args: &[String]) -> Option<String> {
+    let out = Command::new("ssh")
+        .arg("-G")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The option for KEYSTROKE_TIMING, by ssh's `settings`: only for an ssh
+/// that knows it (OpenSSH 9.5; an older one would end with an error) and has
+/// its default there. A `yes` that the user wrote looks like the default.
+fn keystroke_option(settings: &str) -> Vec<String> {
+    if settings.lines().any(|l| l == "obscurekeystroketiming yes") {
+        vec![
+            "-o".into(),
+            format!("ObscureKeystrokeTiming={KEYSTROKE_TIMING}"),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The options blessh gives ssh, to go after the user's own in `args`.
 fn own_options(args: &[String], target: &str, proxy: &str) -> Vec<String> {
     let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
@@ -382,7 +419,11 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
             None => shell_quote(&target),
         }
     );
-    let own = own_options(args, &target, &proxy);
+    let mut own = own_options(args, &target, &proxy);
+    // Asked with blessh's options: with a ProxyCommand ssh looks up no name.
+    if let Some(settings) = ssh_arguments(args, own.clone()).and_then(|a| ssh_settings(&a)) {
+        own.extend(keystroke_option(&settings));
+    }
     let mut cmd = Command::new("ssh");
     cmd.args(ssh_arguments(args, own).unwrap_or_else(|| args.to_vec()));
     cmd.exec()
@@ -512,6 +553,23 @@ mod tests {
             let out = run(&[given, &["--", "pi"]].concat());
             assert_eq!(out[..given.len()], v(given));
             assert_eq!(out[out.len() - 3..], v(&["ControlPath=none", "--", "pi"]));
+        }
+    }
+
+    #[test]
+    fn the_rhythm_of_typing_is_left_to_the_user_and_to_an_older_ssh() {
+        let given = format!("ObscureKeystrokeTiming={KEYSTROKE_TIMING}");
+        assert_eq!(
+            keystroke_option("user pi\nobscurekeystroketiming yes\nport 22\n"),
+            v(&["-o", &given])
+        );
+        for settings in [
+            "",
+            "user pi\nport 22\n",
+            "obscurekeystroketiming no\n",
+            "obscurekeystroketiming 50\n",
+        ] {
+            assert!(keystroke_option(settings).is_empty(), "{settings:?}");
         }
     }
 

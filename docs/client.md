@@ -20,8 +20,9 @@ HostKeyAlias (`blessh-<name>` or `blessh-<address>`), so the server's host
 key is pinned under that name in `~/.ssh/known_hosts`; on the first
 connection compare the fingerprint with the line `Host key` of `blessh
 server status` on the server. It also turns on ssh compression
-(`-o Compression=no` turns it off) and keeps out of ssh's shared
-connections ([below](#shared-connections-controlmaster)). The user is
+(`-o Compression=no` turns it off), has ssh hide the rhythm of your typing
+with fewer packets ([below](#the-rhythm-of-typing)) and keeps out of its
+shared connections ([below](#shared-connections-controlmaster)). The user is
 ssh's choice: `user@`, `-l`, `User` in `~/.ssh/config` for the server's
 name, else the current user. To reach a host named `scan`, `proxy`,
 `server` or `help`, give a user (`alice@server`) or put `--` before it.
@@ -107,6 +108,34 @@ Host my-pi-ble
     HostKeyAlias blessh-my-pi
     ControlPath ~/.ssh/ble-%C
 ```
+
+### The rhythm of typing
+
+ssh from OpenSSH 9.5 on hides when you press a key: in a session with a
+terminal it sends a packet every 20 ms while you type and for one to three
+seconds after, and the server answers each. Over Bluetooth that fills a
+slow link, so that typing lags, and small packets both ways can hang the
+controller of small Raspberry Pi boards ([known limits](#known-limits)).
+`blessh` therefore gives such an ssh `-o ObscureKeystrokeTiming=interval:100`,
+a packet every 100 ms. The rhythm stays hidden; what you type shows up to
+about 0.1 s later.
+
+Your own choice counts instead, on the command line or in ssh's
+configuration:
+
+```
+blessh -o ObscureKeystrokeTiming=no alice@my-pi    # nothing hidden, the quickest echo
+blessh -o ObscureKeystrokeTiming=yes alice@my-pi   # ssh's default, 20 ms
+```
+
+Only a `yes` in the configuration cannot be told from ssh's default; give it
+on the command line.
+
+With `ProxyCommand blessh proxy` in `ssh_config`, add the line
+`ObscureKeystrokeTiming interval:100` to the entry if `ssh -V` says 9.5 or
+later. An older ssh does not hide the rhythm, and with that line in the file
+it refuses to connect to any host. `scp`, `sftp`, `rsync` and commands
+without a terminal do not need it.
 
 ## Lost links
 
@@ -282,12 +311,20 @@ What to expect of Bluetooth and of this release, on either side, and what
 to do.
 
 * **The Bluetooth controller of small Raspberry Pi boards can hang.** Seen
-  on the Pi Zero 2 W and the Pi 3 B+, mostly under load. The board is then
-  not found, or connections to it time out, and `blessh server status` on
-  the board says `Controller  does not answer`, or that the adapter is off.
+  on the Pi Zero 2 W and the Pi 3 B+. The terminal stands still, the board is
+  not found or connections to it time out, and `blessh server status` on the
+  board says `Controller  does not answer`, or that the adapter is off.
   Reboot the board; if Bluetooth was the only way in, switch its power off
   and on. More:
   [a controller that does not answer](linux.md#a-controller-that-does-not-answer).
+
+  On the Zero 2 W it was traced to the kernel's serial driver, which can lose
+  bytes when packets go both ways at once. The packets with which ssh hides
+  [the rhythm of your typing](#the-rhythm-of-typing) bring it out: with ssh's
+  default each of 16 sessions of 15 minutes of typing to a Zero 2 W broke,
+  with the setting `blessh` uses one of 16, with
+  `-o ObscureKeystrokeTiming=no` none of 16. Pastes and transfers can still
+  hang the controller.
 * **The Intel Wireless 7265 can stop carrying data** while everything shows
   it as working. Switch the adapter off and on, or use another one
   ([hardware.md](hardware.md#what-to-know-about-the-devices)).
