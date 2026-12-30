@@ -324,6 +324,11 @@ to do.
 
 Finding a server, and `ssh_config`:
 
+* A server that was renamed, a board whose card was written anew for
+  example, can first appear under its old name on Linux: bluetoothd keeps
+  the last name of every address and shows it until it hears the new one.
+  Scan again, or connect by the address. A wrong session does not come of
+  it: `blessh <old name>` refuses a server that says it has another name.
 * The list does not show a server this machine is connected to already,
   nor one whose controller does not advertise while another client is
   connected; `blessh <name>` still reaches the first.
