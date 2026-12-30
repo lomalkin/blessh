@@ -148,6 +148,10 @@ impl Search {
                 nameless.join(", ")
             ));
         }
+        msg.push_str(&format!(
+            "\n  on {}, `blessh server status` says whether it is serving",
+            printable(&self.wanted)
+        ));
         msg
     }
 }
@@ -237,9 +241,13 @@ mod tests {
     #[test]
     fn the_error_tells_who_is_in_range() {
         let mut s = Search::new("my-pi");
-        assert_eq!(s.not_found(), "no blessh server named \"my-pi\" found");
+        let advice = "\n  on my-pi, `blessh server status` says whether it is serving";
+        assert_eq!(
+            s.not_found(),
+            format!("no blessh server named \"my-pi\" found{advice}")
+        );
         s.hears("AA", None, false);
-        let nameless = format!("name not heard: AA (try again, or connect by {DEVICE})");
+        let nameless = format!("name not heard: AA (try again, or connect by {DEVICE}){advice}");
         assert!(s.not_found().ends_with(&nameless), "{}", s.not_found());
         s.hears("BB", Some(""), false);
         s.hears("AA", Some("attic"), false);
@@ -253,7 +261,7 @@ mod tests {
             format!(
                 "no blessh server named \"my-pi\" found\n  \
                  in range: attic, bad\\u{{1b}}[2J, cellar\n  \
-                 in range, name not heard: BB (try again, or connect by {DEVICE})"
+                 in range, name not heard: BB (try again, or connect by {DEVICE}){advice}"
             )
         );
     }

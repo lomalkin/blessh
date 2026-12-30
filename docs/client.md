@@ -241,6 +241,7 @@ that name, or fails; it connects to no other one:
 blessh: no blessh server named "my-pi" found
   in range: attic, cellar
   in range, name not heard: AA:BB:CC:00:00:03 (try again, or connect by address)
+  on my-pi, `blessh server status` says whether it is serving
 ```
 
 ## Transports and fallback
