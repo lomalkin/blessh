@@ -36,9 +36,10 @@ without it and says so.
 `blessh server status` prints: a table of checks (BlueZ version, EATT on
 Bookworm, Bluetooth service and adapters, sshd configuration, the server, whether it shows in device lists; each OK, WARN,
 FAIL or NOTE with what to do), the name, the SSH host key fingerprint and
-the login policy BLE sessions get. `blessh server status` checks sshd's view
-of its configuration only as root (`sudo blessh server status`). The
-fingerprint alone:
+the login policy BLE sessions get. The last two lines say how to connect,
+or why the server is not serving and the command that is next. `blessh
+server status` checks sshd's view of its configuration only as root (`sudo
+blessh server status`). The fingerprint alone:
 
 ```
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -187,7 +188,8 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
 * The Bluetooth adapter must be on. The daemon waits for it and logs what
   to do if it is blocked by rfkill (`sudo rfkill unblock bluetooth`) or
   powered off (`bluetoothctl power on`). The package does not change the
-  rfkill state.
+  rfkill state; the installer script does in one case
+  ([Bluetooth blocked at start](#bluetooth-blocked-at-start)).
 * A system that starts with its radios blocked can lose Bluetooth at a
   kernel upgrade: [Bluetooth blocked at start](#bluetooth-blocked-at-start).
 * On a controller with extended advertising (`MaxAdvLen` above 31 in
@@ -216,6 +218,24 @@ bluetooth` is remembered from then on. On such a system status has the
 line `Radios at boot  blocked by default`, also while Bluetooth works: it
 is the rule for a device for which nothing is saved, and does not mean that
 the next boot blocks Bluetooth.
+
+A fresh Raspberry Pi OS can have Bluetooth blocked in the same way. The
+installer script with `--server` lifts a soft block of Bluetooth when the
+system starts its radios blocked (`/sys/module/rfkill/parameters/default_state`
+is 0) and the server is not on yet. It says so, with the way back: `sudo
+rfkill block bluetooth`. It cannot tell a block of the system's from one
+set by hand on such a system. Everywhere else, and when it upgrades a
+server that is on, it leaves the block alone, and its last lines give the
+command. `blessh server enable` never lifts a block.
+
+systemd-rfkill saves an unblock five seconds after it was made; a reboot
+before that loses it, and a power cut can lose it for longer, until the
+file is on the disk. The script waits for both. After `rfkill unblock` by
+hand, wait ten seconds and run `sync` before you cut the power.
+
+The script ends with status 0 also when the server is not serving yet.
+After an installation that nobody watches, ask `blessh server status`: it
+ends with 0 when a client can connect, else with 3.
 
 Where BLE is the way into the machine, `BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes`
 in `/etc/default/blessh` lifts a soft block each time the server starts,

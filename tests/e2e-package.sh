@@ -209,6 +209,91 @@ grep -q '^BLESSH_NAME=from-var$' /etc/default/blessh && grep -q '^BLESSH_ADAPTOR
     ! ls /etc/default | grep -q 'blessh\.dpkg'
 check "a reinstall leaves the settings file as the administrator has it" $?
 
+# A download that fails is said, with either tool (stand-ins for both).
+mkdir -p "$T/net"
+for tool in curl wget; do
+    printf '#!/bin/sh\nexit 8\n' > "$T/net/$tool"
+    chmod 755 "$T/net/$tool"
+    PATH="$T/net:$PATH" BLESSH_BASE=http://127.0.0.1 sh "$T/install.sh" > "$T/out" 2>&1; rc=$?
+    [ $rc = 1 ] && grep -q 'cannot download http://127.0.0.1/blessh_' "$T/out"
+    check "installer says that a download failed ($tool)" $?
+    rm "$T/net/$tool"
+done
+
+# The script comes through a pipe: a piece of it must not run.
+sed '$s/main.*/main/' "$T/install.sh" > "$T/cut.sh"
+sh "$T/cut.sh" --server > "$T/out" 2>&1; rc=$?
+[ $rc != 0 ] && ! grep -q '^blessh install:' "$T/out"
+check "a script cut off before its arguments does nothing" $?
+
+# A curl from a snap may not write to /tmp: wget is taken instead.
+mkdir -p /snap/bin
+printf '#!/bin/sh\nexit 23\n' > /snap/bin/curl
+printf '#!/bin/sh\ncp "%s/${4##*/}" "$3"\n' "$T/release" > "$T/net/wget"
+chmod 755 /snap/bin/curl "$T/net/wget"
+PATH="/snap/bin:$T/net:$PATH" BLESSH_BASE=http://127.0.0.1 sh "$T/install.sh" > "$T/out" 2>&1
+check "installer takes wget when curl is from a snap" $?
+rm "$T/net/wget"
+PATH="/snap/bin:$PATH" BLESSH_BASE=http://127.0.0.1 sh "$T/install.sh" > "$T/out" 2>&1; rc=$?
+[ $rc = 1 ] && grep -q 'needs wget, or a curl that is not from a snap' "$T/out"
+check "... and says what it needs without wget" $?
+rm -r /snap/bin && rmdir /snap 2> /dev/null
+
+# Bluetooth blocked when the installer turns the server on: lifted only
+# where the system itself starts with its radios blocked and the server is
+# not on yet (stand-in files for /sys, and a systemctl that does what works
+# without a running systemd).
+mkdir -p "$T/bin" /run/systemd/system "$T/sys/class/rfkill/rfkill0" "$T/sys/class/rfkill/rfkill1" "$T/sys/module/rfkill/parameters"
+cat > "$T/bin/systemctl" << 'EOF'
+#!/bin/sh
+case "$*" in
+*is-active*) echo inactive; exit 3 ;;
+"enable --now "*) shift 2; set -- enable "$@" ;;
+*is-enabled* | disable*) ;;
+*) exit 0 ;;
+esac
+SYSTEMD_OFFLINE=1 exec /usr/bin/systemctl "$@"
+EOF
+chmod 755 "$T/bin/systemctl"
+# Runs the installer with a default_state, a soft and a hard block; prints
+# "lifted" or "left" for what became of the soft block.
+blocked() {
+    echo "$1" > "$T/sys/module/rfkill/parameters/default_state"
+    for r in "rfkill0 bluetooth" "rfkill1 wlan"; do
+        echo "${r#* }" > "$T/sys/class/rfkill/${r% *}/type"
+        echo "$2" > "$T/sys/class/rfkill/${r% *}/soft"
+        echo "$3" > "$T/sys/class/rfkill/${r% *}/hard"
+    done
+    PATH="$T/bin:$PATH" BLESSH_SYS="$T/sys" sh "$T/install.sh" --server > "$T/out" 2>&1 < /dev/null ||
+        echo "installer failed"
+    [ "$(cat "$T/sys/class/rfkill/rfkill1/soft")" = "$2" ] || echo "touched another radio"
+    if [ "$(cat "$T/sys/class/rfkill/rfkill0/soft")" = "$2" ]; then echo left; else echo lifted; fi
+}
+says() { grep -q 'Bluetooth is blocked, as this system starts it' "$T/out" || grep -q 'Bluetooth is unblocked' "$T/out"; }
+off() { PATH="$T/bin:$PATH" systemctl disable blessh-server.service blessh-session.socket > /dev/null 2>&1; }
+off
+[ "$(blocked 0 1 0)" = lifted ] &&
+    grep -A 2 'Bluetooth is blocked, as this system starts it; unblocking' "$T/out" | tail -n 2 | grep -c -e 'Bluetooth is unblocked' -e 'sudo rfkill block bluetooth' | grep -qx 2
+check "installer lifts the block of Bluetooth on a system that starts blocked, and says so" $?
+[ -e /etc/systemd/system/multi-user.target.wants/blessh-server.service ]
+check "... and turns the server on" $?
+[ "$(tail -n 2 "$T/out" | grep -c -e '^Not serving: .*:$' -e '^  [a-z]')" = 2 ]
+check "... and ends with how things stand and the next command" $?
+[ "$(blocked 0 1 0)" = left ] && ! says
+check "... not when the server is on already" $?
+off
+[ "$(blocked 1 1 0)" = left ] && ! says
+check "... nor where the system starts unblocked: somebody set the block" $?
+off
+[ "$(blocked 0 1 1)" = left ] && ! says
+check "... nor with a hardware block" $?
+off
+[ "$(blocked 0 0 0)" = left ] && ! says
+check "... and says nothing without a block" $?
+PATH="$T/bin:$PATH" sh "$T/install.sh" > "$T/out" 2>&1 && ! grep -q 'to serve this machine' "$T/out"
+check "installer without --server does not offer to turn on a server that is on" $?
+rmdir /run/systemd/system
+
 apt-get purge -y blessh > "$T/purge.log" 2>&1 || { cat "$T/purge.log"; exit 1; }
 [ ! -e /etc/blessh ] && [ ! -e /etc/default/blessh ] && [ ! -e /usr/bin/blessh ]
 check "purge removes the program and the configuration" $?
