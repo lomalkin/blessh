@@ -33,7 +33,8 @@ Usage: blessh [ssh options] [user@]server [command]
 Runs the system ssh over Bluetooth Low Energy: `server` is the name a
 blessh server advertises or its Bluetooth address (AA:BB:CC:DD:EE:FF).
 Everything else is passed to ssh, together with a ProxyCommand that runs
-`blessh proxy` and a HostKeyAlias for the server's host key.
+`blessh proxy`, a HostKeyAlias for the server's host key, Compression=yes
+and ControlPath=none; the last three can be set on the command line.
 
 Without a server, blessh lists the servers in range on a terminal and
 connects to the one whose key you press (1-9, then a-z); 0, q or Esc
@@ -335,6 +336,26 @@ pub fn names_user(args: &[String]) -> bool {
     false
 }
 
+/// The options blessh gives ssh, to go after the user's own in `args`.
+fn own_options(args: &[String], target: &str, proxy: &str) -> Vec<String> {
+    let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
+    if !sets_option(args, "HostKeyAlias") {
+        own.push("-o".into());
+        own.push(format!("HostKeyAlias={}", host_key_alias(target)));
+    }
+    // BLE is slow: compress unless told otherwise.
+    if !sets_option(args, "Compression") {
+        own.push("-o".into());
+        own.push("Compression=yes".into());
+    }
+    // ssh asks a ControlMaster before it starts the ProxyCommand, and the
+    // user's configuration can lead it to one that runs over the network.
+    // Always added: ssh keeps a path given before it, and `-S` anywhere.
+    own.push("-o".into());
+    own.push("ControlPath=none".into());
+    own
+}
+
 /// Runs ssh with a ProxyCommand through this program; returns only on
 /// error. With `device`, the proxy connects to that device and checks that
 /// it is the server named in the arguments.
@@ -361,16 +382,7 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
             None => shell_quote(&target),
         }
     );
-    let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
-    if !sets_option(args, "HostKeyAlias") {
-        own.push("-o".into());
-        own.push(format!("HostKeyAlias={}", host_key_alias(&target)));
-    }
-    // BLE is slow: compress unless told otherwise.
-    if !sets_option(args, "Compression") {
-        own.push("-o".into());
-        own.push("Compression=yes".into());
-    }
+    let own = own_options(args, &target, &proxy);
     let mut cmd = Command::new("ssh");
     cmd.args(ssh_arguments(args, own).unwrap_or_else(|| args.to_vec()));
     cmd.exec()
@@ -467,6 +479,40 @@ mod tests {
             Some(v(&["-l", "--", "-o", "X=1", "pi"]))
         );
         assert_eq!(ssh_arguments(&v(&["-v"]), own()), None);
+    }
+
+    #[test]
+    fn a_control_path_of_the_command_line_comes_before_none() {
+        let run = |args: &[&str]| {
+            let args = v(args);
+            ssh_arguments(&args, own_options(&args, "pi", "blessh proxy pi")).unwrap()
+        };
+        assert_eq!(
+            run(&["pi", "ls"]),
+            v(&[
+                "-o",
+                "ProxyCommand=blessh proxy pi",
+                "-o",
+                "HostKeyAlias=blessh-pi",
+                "-o",
+                "Compression=yes",
+                "-o",
+                "ControlPath=none",
+                "pi",
+                "ls"
+            ])
+        );
+        for given in [
+            &["-S", "/s"][..],
+            &["-S/s"],
+            &["-o", "ControlPath=/s"],
+            &["-oControlPath=/s"],
+            &["-S", "/s", "-O", "exit"],
+        ] {
+            let out = run(&[given, &["--", "pi"]].concat());
+            assert_eq!(out[..given.len()], v(given));
+            assert_eq!(out[out.len() - 3..], v(&["ControlPath=none", "--", "pi"]));
+        }
     }
 
     #[test]

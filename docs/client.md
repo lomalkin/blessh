@@ -19,10 +19,11 @@ blessh scan                        # servers in range, for scripts
 HostKeyAlias (`blessh-<name>` or `blessh-<address>`), so the server's host
 key is pinned under that name in `~/.ssh/known_hosts`; compare the
 fingerprint on the first connection. It also turns on ssh compression
-(`-o Compression=no` turns it off). The user is ssh's choice: `user@`,
-`-l`, `User` in `~/.ssh/config` for the server's name, else the current
-user. To reach a host named `scan`, `proxy` or `server`, give a user
-(`alice@server`) or put `--` before it.
+(`-o Compression=no` turns it off) and keeps out of ssh's shared
+connections ([below](#shared-connections-controlmaster)). The user is
+ssh's choice: `user@`, `-l`, `User` in `~/.ssh/config` for the server's
+name, else the current user. To reach a host named `scan`, `proxy` or
+`server`, give a user (`alice@server`) or put `--` before it.
 
 The same works from `ssh_config`:
 
@@ -70,6 +71,39 @@ BLESSH_PROXY_ARGS="--l2cap-mtu 512" blessh alice@my-pi
   use. It helps to find out which size a pair of machines can do.
 * A small number is slow: downloads with 64 ran at about 0.4 KB/s.
 * On macOS it has no effect: the system chooses the size.
+
+### Shared connections (ControlMaster)
+
+`blessh` gives ssh `-o ControlPath=none` after your own options, so a
+`ControlMaster` in `~/.ssh/config` is not used for its sessions. ssh looks
+for a master before it starts a ProxyCommand: `blessh my-pi` would go over
+the network when `ssh my-pi` is open, and `ssh my-pi` over Bluetooth when
+`blessh my-pi` is.
+
+Several sessions to one server share the BLE link without it, but each
+logs in. To share the login too, give a path on the command line, where it
+counts, before the server:
+
+```
+blessh -o ControlMaster=auto -S ~/.ssh/ble-%C alice@my-pi    # each session
+blessh -S ~/.ssh/ble-%C -O exit alice@my-pi                  # ends them all
+```
+
+Take a path that no network connection uses. `-O` without `-S` finds
+nothing to control.
+
+With `ProxyCommand blessh proxy` in `ssh_config` it is ssh that is started,
+and your `ControlPath` applies. If a board has one entry for the network and
+one for Bluetooth, give the latter a path of its own, above any `Host *`
+that sets one:
+
+```
+Host my-pi-ble
+    HostName my-pi
+    ProxyCommand blessh proxy %h
+    HostKeyAlias blessh-my-pi
+    ControlPath ~/.ssh/ble-%C
+```
 
 ## Lost links
 
@@ -248,9 +282,7 @@ exit disconnects it.
   advertises again, and after an earlier connection the name shown may be
   the server's Bluetooth device name instead of the one it advertises.
 * A server name that is also a `Host` in `~/.ssh/config` gets that
-  entry's settings over BLE too. With `ControlMaster auto` and a
-  `ControlPath` built from `%h`, `blessh <name>` may reuse the master of a
-  network connection to that host.
+  entry's settings over BLE too.
 * While another machine has a session to this machine's server, a
   session from here to that machine's server fails on Linux; to a Mac it
   works.
