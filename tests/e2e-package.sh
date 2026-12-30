@@ -226,6 +226,19 @@ sh "$T/cut.sh" --server > "$T/out" 2>&1; rc=$?
 [ $rc != 0 ] && ! grep -q '^blessh install:' "$T/out"
 check "a script cut off before its arguments does nothing" $?
 
+# A curl from a snap may not write to /tmp: wget is taken instead.
+mkdir -p /snap/bin
+printf '#!/bin/sh\nexit 23\n' > /snap/bin/curl
+printf '#!/bin/sh\ncp "%s/${4##*/}" "$3"\n' "$T/release" > "$T/net/wget"
+chmod 755 /snap/bin/curl "$T/net/wget"
+PATH="/snap/bin:$T/net:$PATH" BLESSH_BASE=http://127.0.0.1 sh "$T/install.sh" > "$T/out" 2>&1
+check "installer takes wget when curl is from a snap" $?
+rm "$T/net/wget"
+PATH="/snap/bin:$PATH" BLESSH_BASE=http://127.0.0.1 sh "$T/install.sh" > "$T/out" 2>&1; rc=$?
+[ $rc = 1 ] && grep -q 'needs wget, or a curl that is not from a snap' "$T/out"
+check "... and says what it needs without wget" $?
+rm -r /snap/bin && rmdir /snap 2> /dev/null
+
 # Bluetooth blocked when the installer turns the server on: lifted only
 # where the system itself starts with its radios blocked and the server is
 # not on yet (stand-in files for /sys, and a systemctl that does what works

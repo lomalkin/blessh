@@ -23,12 +23,14 @@ fetch() {
     case $1 in
     /*) cp "$1" "$2" ;;
     *)
-        if command -v curl > /dev/null; then
+        # A curl from a snap may not write to /tmp.
+        curl=$(command -v curl || true)
+        if [ -n "$curl" ] && [ "${curl#/snap/}" = "$curl" ]; then
             curl -fsSL -o "$2" "$1"
         elif command -v wget > /dev/null; then
             wget -q -O "$2" "$1"
         else
-            fail "needs curl or wget"
+            fail "needs wget, or a curl that is not from a snap"
         fi
         ;;
     esac
