@@ -1294,8 +1294,9 @@ mod tests {
     #[test]
     fn an_adapter_that_is_off_says_why_and_names_the_others() {
         assert_eq!(
-            adapter_off("hci0", "switch it on with `bluetoothctl power on`", &[]),
-            "Bluetooth adapter hci0 is off: switch it on with `bluetoothctl power on`"
+            adapter_off("hci0", &blessh_ble::bluez::power_hint("none"), &[]),
+            "Bluetooth adapter hci0 is off: switch it on with `bluetoothctl power on`; \
+             if that fails, reboot"
         );
         assert_eq!(
             adapter_off("hci0", "why", &["hci1".to_owned()]),
