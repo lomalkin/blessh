@@ -436,6 +436,13 @@ async fn open_channel(
     .into())
 }
 
+/// The name of the server in the transport line: the one in its INFO;
+/// without one there, the name the device was `found` under, which may be
+/// one CoreBluetooth remembers from before.
+fn session_name<'a>(info: &'a str, found: Option<&'a str>) -> &'a str {
+    protocol::info_name(info).or(found).unwrap_or_default()
+}
+
 async fn proxy_async(args: ProxyArgs) -> Result<i32> {
     crate::cache::remove_channels();
     if args.gatt {
@@ -448,7 +455,7 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
     let (central, stream, how) = open_channel(central, &found, &offer, &args).await?;
     eprintln!(
         "blessh: {} {}: {how}",
-        printable(found.name().unwrap_or_default()),
+        printable(session_name(&offer.info, found.name())),
         found.id
     );
     let stdio = bridge::stdio()?;
@@ -492,4 +499,20 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
             3
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_name;
+
+    #[test]
+    fn the_session_has_the_name_in_info() {
+        let info = "name=new-pi;psm=128;chan=1";
+        assert_eq!(session_name(info, Some("old-pi")), "new-pi");
+        assert_eq!(session_name(info, None), "new-pi");
+        for no_name in ["psm=128;chan=1", "name=bad name;psm=128"] {
+            assert_eq!(session_name(no_name, Some("my-pi")), "my-pi", "{no_name}");
+            assert_eq!(session_name(no_name, None), "", "{no_name}");
+        }
+    }
 }
