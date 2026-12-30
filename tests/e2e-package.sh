@@ -209,6 +209,60 @@ grep -q '^BLESSH_NAME=from-var$' /etc/default/blessh && grep -q '^BLESSH_ADAPTOR
     ! ls /etc/default | grep -q 'blessh\.dpkg'
 check "a reinstall leaves the settings file as the administrator has it" $?
 
+# Bluetooth blocked when the installer turns the server on: lifted only
+# where the system itself starts with its radios blocked and the server is
+# not on yet (stand-in files for /sys, and a systemctl that does what works
+# without a running systemd).
+mkdir -p "$T/bin" /run/systemd/system "$T/sys/class/rfkill/rfkill0" "$T/sys/class/rfkill/rfkill1" "$T/sys/module/rfkill/parameters"
+cat > "$T/bin/systemctl" << 'EOF'
+#!/bin/sh
+case "$*" in
+*is-active*) echo inactive; exit 3 ;;
+"enable --now "*) shift 2; set -- enable "$@" ;;
+*is-enabled* | disable*) ;;
+*) exit 0 ;;
+esac
+SYSTEMD_OFFLINE=1 exec /usr/bin/systemctl "$@"
+EOF
+chmod 755 "$T/bin/systemctl"
+# Runs the installer with a default_state, a soft and a hard block; prints
+# "lifted" or "left" for what became of the soft block.
+blocked() {
+    echo "$1" > "$T/sys/module/rfkill/parameters/default_state"
+    for r in "rfkill0 bluetooth" "rfkill1 wlan"; do
+        echo "${r#* }" > "$T/sys/class/rfkill/${r% *}/type"
+        echo "$2" > "$T/sys/class/rfkill/${r% *}/soft"
+        echo "$3" > "$T/sys/class/rfkill/${r% *}/hard"
+    done
+    PATH="$T/bin:$PATH" BLESSH_SYS="$T/sys" sh "$T/install.sh" --server > "$T/out" 2>&1 < /dev/null ||
+        echo "installer failed"
+    [ "$(cat "$T/sys/class/rfkill/rfkill1/soft")" = "$2" ] || echo "touched another radio"
+    if [ "$(cat "$T/sys/class/rfkill/rfkill0/soft")" = "$2" ]; then echo left; else echo lifted; fi
+}
+says() { grep -q 'Bluetooth was blocked, as this system starts it; unblocked' "$T/out"; }
+off() { PATH="$T/bin:$PATH" systemctl disable blessh-server.service blessh-session.socket > /dev/null 2>&1; }
+off
+[ "$(blocked 0 1 0)" = lifted ] && says && grep -q 'sudo rfkill block bluetooth' "$T/out"
+check "installer lifts the block of Bluetooth on a system that starts blocked, and says so" $?
+[ -e /etc/systemd/system/multi-user.target.wants/blessh-server.service ]
+check "... and turns the server on" $?
+[ "$(tail -n 2 "$T/out" | grep -c -e '^Not serving: .*:$' -e '^  [a-z]')" = 2 ]
+check "... and ends with how things stand and the next command" $?
+[ "$(blocked 0 1 0)" = left ] && ! says
+check "... not when the server is on already" $?
+off
+[ "$(blocked 1 1 0)" = left ] && ! says
+check "... nor where the system starts unblocked: somebody set the block" $?
+off
+[ "$(blocked 0 1 1)" = left ] && ! says
+check "... nor with a hardware block" $?
+off
+[ "$(blocked 0 0 0)" = left ] && ! says
+check "... and says nothing without a block" $?
+PATH="$T/bin:$PATH" sh "$T/install.sh" > "$T/out" 2>&1 && ! grep -q 'to serve this machine' "$T/out"
+check "installer without --server does not offer to turn on a server that is on" $?
+rmdir /run/systemd/system
+
 apt-get purge -y blessh > "$T/purge.log" 2>&1 || { cat "$T/purge.log"; exit 1; }
 [ ! -e /etc/blessh ] && [ ! -e /etc/default/blessh ] && [ ! -e /usr/bin/blessh ]
 check "purge removes the program and the configuration" $?

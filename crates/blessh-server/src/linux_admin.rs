@@ -26,6 +26,7 @@ const UNIT_FILE: &str = "/usr/lib/systemd/system/blessh-server.service";
 const DEFAULTS: &str = "/etc/default/blessh";
 const SSHD: &str = "/usr/sbin/sshd";
 const SSHD_CONFIG: &str = "/etc/blessh/sshd_config";
+const SSHD_TEST: &str = "sudo sshd -t -f /etc/blessh/sshd_config";
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const MAIN_CONF: &str = "/etc/bluetooth/main.conf";
 const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
@@ -109,6 +110,25 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
 fn unit_state(verb: &str, unit: &str) -> String {
     output("systemctl", &[verb, unit]).unwrap_or_else(|| "unknown".into())
 }
+
+/// What keeps the server from serving, for the last lines of status: what
+/// is wrong, up to the colon before the command, and the one command that
+/// is next.
+#[derive(Debug, PartialEq, Eq)]
+struct Stop {
+    what: String,
+    command: &'static str,
+}
+
+fn stop(what: impl Into<String>, command: &'static str) -> Option<Stop> {
+    Some(Stop {
+        what: what.into(),
+        command,
+    })
+}
+
+const STATUS: &str = "blessh server status";
+const RESTART: &str = "sudo systemctl restart blessh-server";
 
 /// BlueZ's version as (major, minor), from `bluetoothctl --version`
 /// ("bluetoothctl: 5.82").
@@ -216,15 +236,15 @@ fn check_eatt(bluez: Option<(u32, u32)>) {
     }
 }
 
-fn check_bluetooth_service() {
+fn check_bluetooth_service() -> Option<Stop> {
+    let running = unit_state("is-active", "bluetooth.service") == "active";
     if unit_state("is-enabled", "bluetooth.service") != "enabled" {
-        check(
-            "bluetooth.service",
-            "disabled",
-            Level::Fail,
-            "sudo systemctl enable --now bluetooth",
-        );
-    } else if unit_state("is-active", "bluetooth.service") == "active" {
+        check("bluetooth.service", "disabled", Level::Fail, BLUETOOTH_ON);
+        // D-Bus does not start it either.
+        if !running {
+            return stop("bluetooth.service is disabled. Next", BLUETOOTH_ON);
+        }
+    } else if running {
         check("bluetooth.service", "enabled, running", Level::Ok, "");
     } else {
         check(
@@ -234,7 +254,10 @@ fn check_bluetooth_service() {
             "blessh starts it on demand",
         );
     }
+    None
 }
+
+const BLUETOOTH_ON: &str = "sudo systemctl enable --now bluetooth";
 
 /// The adapters of the machine, by name.
 fn adapters() -> Vec<String> {
@@ -293,10 +316,11 @@ fn adapter_in_use(
     }
 }
 
-/// A line per adapter, the server's marked "in use"; whether that one is
-/// on. The rfkill state is left alone: a block is often deliberate.
-fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
-    let mut usable = false;
+/// A line per adapter, the server's marked "in use"; what keeps the server
+/// from using that one. The rfkill state is left alone: a block is often
+/// deliberate.
+fn check_adapters(names: &[String], in_use: Option<&str>) -> Option<Stop> {
+    let mut stopped = None;
     for hci in names {
         let used = in_use == Some(hci.as_str());
         let state = |s: &str| {
@@ -332,15 +356,20 @@ fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
                 bad,
                 "hardware switch or firmware",
             );
+            if used {
+                stopped = stop(
+                    "Bluetooth is blocked by a hardware switch or the firmware. \
+                     Turn it on there, then",
+                    STATUS,
+                );
+            }
             continue;
         }
         if flag("soft") {
-            check(
-                &what,
-                &state("blocked (rfkill)"),
-                bad,
-                "sudo rfkill unblock bluetooth",
-            );
+            check(&what, &state("blocked (rfkill)"), bad, UNBLOCK);
+            if used {
+                stopped = stop("Bluetooth is blocked. Next", UNBLOCK);
+            }
             continue;
         }
         let path = format!("/org/bluez/{hci}");
@@ -359,34 +388,36 @@ fn check_adapters(names: &[String], in_use: Option<&str>) -> bool {
         )
         .unwrap_or_default();
         match powered.as_str() {
-            "b true" => {
-                check(&what, &state("on"), Level::Ok, "");
-                usable |= used;
+            "b true" => check(&what, &state("on"), Level::Ok, ""),
+            "b false" => {
+                let level = if used { Level::Warn } else { Level::Note };
+                check(&what, &state("off"), level, ADAPTER_OFF);
+                if used {
+                    stopped = stop("Bluetooth is off. Next", "bluetoothctl power on");
+                }
             }
-            "b false" => check(
-                &what,
-                &state("off"),
-                if used { Level::Warn } else { Level::Note },
-                ADAPTER_OFF,
-            ),
-            _ => {
-                check(&what, &state("present"), Level::Ok, "");
-                usable |= used;
-            }
+            _ => check(&what, &state("present"), Level::Ok, ""),
         }
     }
     match in_use {
-        None => check("Adapter", "none found", Level::Warn, "blessh waits for one"),
-        Some(a) if !names.iter().any(|n| n == a) => check(
-            &format!("Adapter {a}"),
-            "not found",
-            Level::Fail,
-            ADAPTER_MISSING,
-        ),
-        Some(_) => {}
+        None => {
+            check("Adapter", "none found", Level::Warn, "blessh waits for one");
+            stop("no Bluetooth adapter found. Connect one, then", STATUS)
+        }
+        Some(a) if !names.iter().any(|n| n == a) => {
+            let what = format!("Adapter {a}");
+            check(&what, "not found", Level::Fail, ADAPTER_MISSING);
+            stop(
+                format!("the adapter set for it, {a}, is not there. Connect it or change {DEFAULTS}, then"),
+                RESTART,
+            )
+        }
+        Some(_) => stopped,
     }
-    usable
 }
+
+/// Lifts a block of Bluetooth that is not the hardware's.
+const UNBLOCK: &str = "sudo rfkill unblock bluetooth";
 
 /// What to do about an adapter that is off and not blocked. Status does
 /// not know why it is off: switched off, or taken down by the kernel
@@ -402,11 +433,9 @@ const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 /// Asks the controller of the server's adapter for its version: the one
 /// check here that reaches the controller itself. The kernel and
 /// bluetoothd go on reporting an adapter as on after its controller has
-/// stopped answering. False when it did not answer.
-fn check_controller(adapter: &str) -> bool {
-    let Some(index) = blessh_ble::hci::index(adapter) else {
-        return true;
-    };
+/// stopped answering.
+fn check_controller(adapter: &str) -> Option<Stop> {
+    let index = blessh_ble::hci::index(adapter)?;
     match blessh_ble::hci::read_local_version(index, CONTROLLER_TIMEOUT) {
         Ok(v) => check(
             "Controller",
@@ -424,7 +453,10 @@ fn check_controller(adapter: &str) -> bool {
                 Level::Fail,
                 CONTROLLER_SILENT,
             );
-            return false;
+            return stop(
+                "the Bluetooth controller does not answer. Next",
+                "sudo reboot",
+            );
         }
         Err(e) => check(
             "Controller",
@@ -436,7 +468,7 @@ fn check_controller(adapter: &str) -> bool {
             },
         ),
     }
-    true
+    None
 }
 
 /// A system that starts with its radios blocked (Raspberry Pi OS) keeps
@@ -472,10 +504,10 @@ const NO_SYSTEM_CONFIG: &str = "sessions are refused (docs/linux.md)";
 /// What sshd says when it finds no host key to use.
 const NO_HOST_KEYS: &str = "no hostkeys available";
 
-/// sshd's view of the BLE configuration: whether sessions can use it, and
-/// its dump for the login policy. Asking sshd needs root (it reads the
-/// host keys).
-fn check_sshd() -> (bool, Option<String>) {
+/// sshd's view of the BLE configuration: what keeps sessions from using
+/// it, and its dump for the login policy. Asking sshd needs root (it reads
+/// the host keys).
+fn check_sshd() -> (Option<Stop>, Option<String>) {
     if !Path::new(SSHD).exists() {
         check(
             "sshd",
@@ -483,7 +515,8 @@ fn check_sshd() -> (bool, Option<String>) {
             Level::Fail,
             "install OpenSSH's server",
         );
-        return (false, None);
+        let what = "OpenSSH's server is not installed. Install it, then";
+        return (stop(what, STATUS), None);
     }
     if crate::sshd_include::unmatched(SSHD_CONFIG).is_some() {
         check(
@@ -492,7 +525,8 @@ fn check_sshd() -> (bool, Option<String>) {
             Level::Fail,
             NO_SYSTEM_CONFIG,
         );
-        return (false, None);
+        let what = format!("no Include in {SSHD_CONFIG} matches a file. Correct it, then");
+        return (stop(what, STATUS), None);
     }
     if !is_root() {
         check(
@@ -501,7 +535,7 @@ fn check_sshd() -> (bool, Option<String>) {
             Level::Note,
             "needs root: sudo blessh server status",
         );
-        return (true, None);
+        return (None, None);
     }
     // sshd -t wants its privilege separation directory, which only
     // ssh.service or a session creates.
@@ -516,28 +550,28 @@ fn check_sshd() -> (bool, Option<String>) {
     if test.is_ok_and(|t| String::from_utf8_lossy(&t.stderr).contains(NO_HOST_KEYS)) {
         // A system where the network SSH server never started.
         check("sshd host keys", "none", Level::Fail, "sudo ssh-keygen -A");
-        return (false, None);
+        let what = "this machine has no SSH host keys. Next";
+        return (stop(what, "sudo ssh-keygen -A"), None);
     }
     if !ok {
-        check(
-            "sshd configuration",
-            "rejected",
-            Level::Fail,
-            &format!("sudo sshd -t -f {SSHD_CONFIG}"),
-        );
-        return (false, None);
+        check("sshd configuration", "rejected", Level::Fail, SSHD_TEST);
+        let what = "sshd rejects its configuration. This says why";
+        return (stop(what, SSHD_TEST), None);
     }
     check("sshd configuration", "valid", Level::Ok, "");
-    (true, output(SSHD, &["-T", "-f", SSHD_CONFIG]))
+    (None, output(SSHD, &["-T", "-f", SSHD_CONFIG]))
 }
 
 /// What to do about a server that is on and does not run; "Logs" is a line
 /// below the table.
 const SERVER_STOPPED: &str = "sudo systemctl start blessh-server; see Logs";
 
-fn check_units(adapter_ok: bool) -> bool {
+/// The server's units: what keeps them from running, first when they are
+/// not to run now at all, whatever else is wrong, then when they fail to.
+fn check_units(adapter_ok: bool) -> (Option<Stop>, Option<Stop>) {
     let enabled = unit_state("is-enabled", "blessh-server.service");
-    let active = unit_state("is-active", "blessh-server.service") == "active";
+    let state = unit_state("is-active", "blessh-server.service");
+    let active = state == "active";
     let sockets = unit_state("is-active", "blessh-session.socket") == "active";
     match (enabled.as_str(), active) {
         ("enabled", true) if !adapter_ok => check(
@@ -564,7 +598,42 @@ fn check_units(adapter_ok: bool) -> bool {
             "journalctl -u blessh-session.socket",
         );
     }
-    active && sockets
+    let booted = Path::new("/run/systemd/system").exists();
+    (
+        not_on(enabled == "enabled", active, booted),
+        not_running(&state, sockets),
+    )
+}
+
+fn not_on(enabled: bool, active: bool, booted: bool) -> Option<Stop> {
+    if active {
+        None
+    } else if !enabled {
+        stop("the server is off. To turn it on", "blessh server enable")
+    } else if !booted {
+        let what = "systemd is not running here. The server starts at the next boot; then";
+        stop(what, STATUS)
+    } else {
+        None
+    }
+}
+
+fn not_running(state: &str, sockets: bool) -> Option<Stop> {
+    match state {
+        "active" if sockets => None,
+        "active" => stop(
+            "the socket for its sessions is not listening. Next",
+            "sudo systemctl restart blessh-session.socket",
+        ),
+        "inactive" => stop(
+            "the server is not running. Next",
+            "sudo systemctl start blessh-server",
+        ),
+        _ => stop(
+            "the server did not start. Its log says why",
+            "sudo journalctl -u blessh-server -n 20",
+        ),
+    }
 }
 
 /// How a value came to be, for the facts of status.
@@ -659,20 +728,20 @@ fn status() -> i32 {
     let settings = crate::linux::effective(&std::fs::read_to_string(DEFAULTS).unwrap_or_default());
     let bluez = check_bluez();
     check_eatt(bluez);
-    check_bluetooth_service();
+    let service = check_bluetooth_service();
     let names = adapters();
     let in_use = adapter_in_use(
         settings.as_ref().ok().and_then(|e| e.adapter.as_deref()),
         &names,
         adapter_address,
     );
-    let adapter_ok = check_adapters(&names, in_use.as_deref());
+    let adapter = check_adapters(&names, in_use.as_deref());
     let radios = check_radios_at_boot(settings.as_ref().is_ok_and(|e| e.unblock));
-    let (sshd_ok, dump) = check_sshd();
-    let running = check_units(adapter_ok);
-    let answers = match (adapter_ok, &in_use) {
-        (true, Some(a)) => check_controller(a),
-        _ => true,
+    let (sshd, dump) = check_sshd();
+    let (off, down) = check_units(adapter.is_none());
+    let controller = match (&adapter, &in_use) {
+        (None, Some(a)) => check_controller(a),
+        _ => None,
     };
     check_settings(&settings);
     if settings.as_ref().is_ok_and(|e| e.discoverable) {
@@ -685,7 +754,8 @@ fn status() -> i32 {
         Ok(e) => (e.name.as_deref(), e.name_from),
         Err(_) => (None, Source::Default),
     };
-    match crate::linux::server_name(name) {
+    let name = crate::linux::server_name(name);
+    match &name {
         Ok(n) if name_from == Source::Default => info(
             "Name",
             &format!(
@@ -694,7 +764,7 @@ fn status() -> i32 {
             ),
         ),
         Ok(n) => info("Name", &format!("{n} ({})", source(name_from))),
-        Err(e) => info("Name", &e),
+        Err(e) => info("Name", e),
     }
     if let Some(a) = &in_use {
         let address = adapter_address(a).unwrap_or_default();
@@ -727,15 +797,53 @@ fn status() -> i32 {
     if radios {
         info("Radios", RADIOS_DOC);
     }
-    exit_status(running, adapter_ok, answers, sshd_ok)
+    // A server that started before the file was changed runs on.
+    let invalid = if settings.is_err() && !changed_since_start() {
+        let what = format!("a setting is not valid (above). Correct {DEFAULTS}, then");
+        stop(what, RESTART)
+    } else {
+        None
+    };
+    let stopped = off
+        .or(service)
+        .or(adapter)
+        .or(invalid)
+        .or(sshd)
+        .or(down)
+        .or(controller);
+    let user = ["SUDO_USER", "USER"].iter().find_map(|v| {
+        std::env::var(v)
+            .ok()
+            .filter(|u| !u.is_empty() && u != "root")
+    });
+    println!();
+    println!(
+        "{}",
+        last_lines(
+            stopped.as_ref(),
+            name.as_deref().unwrap_or("<name>"),
+            user.as_deref().unwrap_or("<user>")
+        )
+    );
+    exit_status(stopped.as_ref())
+}
+
+/// The last lines of `status`, and so of `enable` and of the installer
+/// script: how to connect, or why nobody can and what is next.
+fn last_lines(stopped: Option<&Stop>, name: &str, user: &str) -> String {
+    match stopped {
+        None => format!(
+            "Serving as {name}. From another computer in range that has blessh:\n  \
+             blessh {user}@{name}"
+        ),
+        Some(s) => format!("Not serving: {}:\n  {}", s.what, s.command),
+    }
 }
 
 /// What `status` ends with: 0 when a client can connect, 3 when the
-/// server is not serving, whatever the reason: its units are not running,
-/// its adapter is off, blocked or missing, the controller is silent, or
-/// sshd cannot take the sessions.
-fn exit_status(running: bool, adapter_ok: bool, answers: bool, sshd_ok: bool) -> i32 {
-    if running && adapter_ok && answers && sshd_ok {
+/// server is not serving, whatever the reason.
+fn exit_status(stopped: Option<&Stop>) -> i32 {
+    if stopped.is_none() {
         0
     } else {
         3
@@ -823,13 +931,48 @@ mod tests {
 
     #[test]
     fn status_ends_with_3_unless_a_client_can_connect() {
-        assert_eq!(exit_status(true, true, true, true), 0);
-        // Units down; adapter off, blocked or missing; controller silent;
-        // sshd missing or without a configuration it can use.
-        assert_eq!(exit_status(false, true, true, true), 3);
-        assert_eq!(exit_status(true, false, true, true), 3);
-        assert_eq!(exit_status(true, true, false, true), 3);
-        assert_eq!(exit_status(true, true, true, false), 3);
+        assert_eq!(exit_status(None), 0);
+        assert_eq!(exit_status(stop("no", STATUS).as_ref()), 3);
+    }
+
+    #[test]
+    fn the_last_lines_say_how_things_stand() {
+        assert_eq!(
+            last_lines(None, "my-pi", "alice"),
+            "Serving as my-pi. From another computer in range that has blessh:\n  blessh alice@my-pi"
+        );
+        assert_eq!(
+            last_lines(
+                stop("Bluetooth is blocked. Next", UNBLOCK).as_ref(),
+                "my-pi",
+                "alice"
+            ),
+            "Not serving: Bluetooth is blocked. Next:\n  sudo rfkill unblock bluetooth"
+        );
+    }
+
+    #[test]
+    fn units_that_do_not_run() {
+        let command = |s: Option<Stop>| s.map(|s| s.command);
+        assert_eq!(not_on(true, true, true), None);
+        assert_eq!(not_on(false, true, true), None);
+        assert_eq!(not_on(true, false, true), None);
+        assert_eq!(
+            command(not_on(false, false, true)),
+            Some("blessh server enable")
+        );
+        assert_eq!(command(not_on(true, false, false)), Some(STATUS));
+        assert_eq!(not_running("active", true), None);
+        assert!(not_running("active", false).is_some());
+        assert_eq!(
+            command(not_running("inactive", true)),
+            Some("sudo systemctl start blessh-server")
+        );
+        // In a loop of failed starts.
+        assert_eq!(
+            command(not_running("activating", true)),
+            Some("sudo journalctl -u blessh-server -n 20")
+        );
     }
 
     #[test]

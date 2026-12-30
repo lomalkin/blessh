@@ -7,8 +7,8 @@
 #
 # The release job fills in the version and the packages' checksums
 # (packaging/linux/render-install.sh). Running it again is safe: it
-# installs this release over what is there. BLESSH_BASE replaces the
-# download location (a URL or a directory), for tests.
+# installs this release over what is there. For tests, BLESSH_BASE replaces
+# the download location (a URL or a directory) and BLESSH_SYS replaces /sys.
 set -eu
 
 VERSION=@VERSION@
@@ -32,6 +32,41 @@ fetch() {
         fi
         ;;
     esac
+}
+
+# Whether Bluetooth has a software block (rfkill) and no hardware block.
+bluetooth_blocked() {
+    for d in "$sys"/class/rfkill/rfkill*; do
+        if grep -qx bluetooth "$d/type" && grep -qx 1 "$d/soft" && grep -qx 0 "$d/hard"; then
+            return 0
+        fi
+    done 2> /dev/null
+    return 1
+}
+
+# A fresh Raspberry Pi OS starts with its radios blocked, and nobody would
+# find the new server. So on a system that starts like that, and only when
+# the server is not on yet, the software block of Bluetooth is lifted.
+# Anywhere else somebody has set it: it stays, and the last lines name it.
+unblock_bluetooth() {
+    sys=${BLESSH_SYS:-/sys}
+    [ -d /run/systemd/system ] || return 0
+    ! systemctl -q is-enabled blessh-server.service 2> /dev/null || return 0
+    grep -qx 0 "$sys/module/rfkill/parameters/default_state" 2> /dev/null || return 0
+    bluetooth_blocked || return 0
+    # The package's own script; it takes 5 seconds, in which the adapter comes up.
+    $sudo env BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes BLESSH_RFKILL="$sys/class/rfkill" \
+        /usr/lib/blessh/unblock-bluetooth > /dev/null
+    bluetooth_blocked && return 0
+    # systemd-rfkill saves the state for the next boot when it ends, 5
+    # seconds after the change; a reboot before that would lose it.
+    left=10
+    while [ "$left" -gt 0 ] && [ "$(systemctl is-active systemd-rfkill.service)" != inactive ]; do
+        sleep 1
+        left=$((left - 1))
+    done
+    say "Bluetooth was blocked, as this system starts it; unblocked, also for the next boot"
+    echo "  (to block it again: sudo rfkill block bluetooth)"
 }
 
 main() {
@@ -80,11 +115,15 @@ EOF
     say "installing $file"
     $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$tmp/$file" < /dev/null
     if [ -n "$server" ]; then
+        unblock_bluetooth
         say "turning the server on"
         $sudo /usr/bin/blessh server enable
+        # Kept also if the board loses its power now.
+        sync
     else
         say "done; connect with: blessh"
-        say "to serve this machine as well: blessh server enable"
+        systemctl -q is-enabled blessh-server.service 2> /dev/null ||
+            say "to serve this machine as well: blessh server enable"
     fi
 }
 

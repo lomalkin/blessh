@@ -17,7 +17,7 @@ not done until these pass.
 | Licences, sources, RustSec advisories (main and fuzz crate) | `cargo deny check` (`deny.toml`) |
 | Fuzzing smoke test, 30 s per target | job `fuzz-smoke` (`cargo +nightly fuzz run --fuzz-dir tests/fuzz …`) |
 | The package `blessh` for arm64 and amd64 | job `deb`; locally `tests/docker/build-deb.sh` |
-| The package in clean bookworm and trixie, installed by the installer script (wrong checksum, `--server` without sshd, unknown option refused): the server stays off until enabled, BLE sessions get the system SSH configuration, `blessh server status`, the client runs, purge | job `package` (`tests/e2e-package.sh`; locally `tests/docker/test-package.sh`) |
+| The package in clean bookworm and trixie, installed by the installer script (wrong checksum, `--server` without sshd, unknown option refused; Bluetooth blocked, with stand-in files): the server stays off until enabled, BLE sessions get the system SSH configuration, `blessh server status`, the client runs, purge | job `package` (`tests/e2e-package.sh`; locally `tests/docker/test-package.sh`) |
 | macOS build, unit tests and the tarball with the launchd jobs | job `macos` |
 | Protocol state machine (Kotlin, shared test vectors) | `BleStreamLinkTest` in the ConnectBot fork CI |
 
