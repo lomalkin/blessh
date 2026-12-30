@@ -161,6 +161,9 @@ feature works unchanged.
 
 ## Known limits
 
+Those of the design; what a user meets, and what to do about it, is in
+[client.md](client.md#known-limits).
+
 * Anyone in range can attempt logins; only sshd's policy limits them, and
   not per source. Use keys, not passwords.
 * A lost link ends the session; there is no resumption. `tmux` on the

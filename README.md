@@ -50,6 +50,9 @@ between `ssh` and `sshd`, with your keys and settings.
 | Android 7 and later | — | [ConnectBot blessh](https://github.com/lomalkin/connectbot-blessh) ([releases](https://github.com/lomalkin/connectbot-blessh/releases)); L2CAP from Android 10; the GATT stream before, which a macOS server does not have yet |
 | iOS, Windows, web | — | not yet |
 
+What to expect, and what to do when something does not work: [known
+limits](docs/client.md#known-limits).
+
 # Installing
 
 ## macOS
@@ -191,7 +194,8 @@ More: [docs/client.md](docs/client.md).
 * [docs/macos-server.md](docs/macos-server.md): the macOS server, and why
   it reaches sshd the way it does.
 * [docs/client.md](docs/client.md): the `blessh` command, transports,
-  server names, platform notes.
+  server names, [known limits](docs/client.md#known-limits), platform
+  notes.
 * [docs/SECURITY.md](docs/SECURITY.md): recommendations, threat model,
   reporting vulnerabilities.
 * [docs/architecture.md](docs/architecture.md): design, platforms and

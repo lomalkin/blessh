@@ -276,6 +276,46 @@ exit disconnects it.
 
 ## Known limits
 
+What to expect of Bluetooth and of this release, on either side, and what
+to do.
+
+* **The Bluetooth controller of small Raspberry Pi boards can hang.** Seen
+  on the Pi Zero 2 W and the Pi 3 B+, mostly under load. The board is then
+  not found, or connections to it time out, and `blessh server status` on
+  the board says `Controller  does not answer`, or that the adapter is off.
+  Reboot the board; if Bluetooth was the only way in, switch its power off
+  and on. More:
+  [a controller that does not answer](linux.md#a-controller-that-does-not-answer).
+* **The Intel Wireless 7265 can stop carrying data** while everything shows
+  it as working. Switch the adapter off and on, or use another one
+  ([hardware.md](hardware.md#what-to-know-about-the-devices)).
+* **A Mac serves only while it is awake and a user is logged in.** A locked
+  screen is fine. Keep a Mac that you want to reach from sleeping
+  ([macos-server.md](macos-server.md#setting-it-up)).
+* **Bluetooth LE is slow:** tens of KB/s at best, and a few KB/s at most
+  when sending to a Pi Zero 2 W. It is for a terminal and small files. Copy
+  larger ones with `rsync --partial`, which goes on after a break, or bring
+  up the board's network and use that.
+* **Several sessions at once share the link.** While one of them moves
+  data, typing in another can wait a few seconds, and a new login takes
+  longer or fails: wait for the transfer to end. Give a transfer a `blessh`
+  of its own; inside one [shared
+  connection](#shared-connections-controlmaster) typing waits longer still.
+* **A server takes four sessions at a time** (`BLESSH_MAX_SESSIONS` on Linux
+  changes that), and only one over the GATT stream. With some controllers a
+  Linux server takes one client device at a time: others do not find it
+  until that one has left
+  ([linux.md](linux.md#requirements)).
+* **A lost link ends the session.** `tmux` on the server keeps the shell
+  ([lost links](#lost-links)).
+* **Some pairs cannot connect:** Android 7 to 9 to a Mac, which needs Android
+  10; and a Mac to a Linux server that runs with `BLESSH_L2CAP=no`.
+* **Not there yet:** clients for iOS, Windows and the browser; servers on
+  anything but Linux and macOS; packages for 32-bit Raspberry Pi OS and for
+  Linux systems that do not use `.deb`.
+
+Finding a server, and `ssh_config`:
+
 * The list does not show a server this machine is connected to already,
   nor one whose controller does not advertise while another client is
   connected; `blessh <name>` still reaches the first.
@@ -288,8 +328,6 @@ exit disconnects it.
 * While another machine has a session to this machine's server, a
   session from here to that machine's server fails on Linux; to a Mac it
   works.
-* Typing can wait a few seconds while another session on the same link
-  uploads.
 * On Linux a scan on the client machine can end a running session about
   30 s later, when the server keeps advertising while connected
   (Raspberry Pi boards do): another `blessh` looking for a server,
