@@ -269,10 +269,11 @@ blocked() {
     [ "$(cat "$T/sys/class/rfkill/rfkill1/soft")" = "$2" ] || echo "touched another radio"
     if [ "$(cat "$T/sys/class/rfkill/rfkill0/soft")" = "$2" ]; then echo left; else echo lifted; fi
 }
-says() { grep -q 'Bluetooth was blocked, as this system starts it; unblocked' "$T/out"; }
+says() { grep -q 'Bluetooth is blocked, as this system starts it' "$T/out" || grep -q 'Bluetooth is unblocked' "$T/out"; }
 off() { PATH="$T/bin:$PATH" systemctl disable blessh-server.service blessh-session.socket > /dev/null 2>&1; }
 off
-[ "$(blocked 0 1 0)" = lifted ] && says && grep -q 'sudo rfkill block bluetooth' "$T/out"
+[ "$(blocked 0 1 0)" = lifted ] &&
+    grep -A 2 'Bluetooth is blocked, as this system starts it; unblocking' "$T/out" | tail -n 2 | grep -c -e 'Bluetooth is unblocked' -e 'sudo rfkill block bluetooth' | grep -qx 2
 check "installer lifts the block of Bluetooth on a system that starts blocked, and says so" $?
 [ -e /etc/systemd/system/multi-user.target.wants/blessh-server.service ]
 check "... and turns the server on" $?

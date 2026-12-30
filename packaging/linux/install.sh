@@ -56,6 +56,7 @@ unblock_bluetooth() {
     ! systemctl -q is-enabled blessh-server.service 2> /dev/null || return 0
     grep -qx 0 "$sys/module/rfkill/parameters/default_state" 2> /dev/null || return 0
     bluetooth_blocked || return 0
+    say "Bluetooth is blocked, as this system starts it; unblocking it (about 6 seconds)"
     # The package's own script; it takes 5 seconds, in which the adapter comes up.
     $sudo env BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes BLESSH_RFKILL="$sys/class/rfkill" \
         /usr/lib/blessh/unblock-bluetooth > /dev/null
@@ -67,7 +68,7 @@ unblock_bluetooth() {
         sleep 1
         left=$((left - 1))
     done
-    say "Bluetooth was blocked, as this system starts it; unblocked, also for the next boot"
+    say "Bluetooth is unblocked, also for the next boot"
     echo "  (to block it again: sudo rfkill block bluetooth)"
 }
 
