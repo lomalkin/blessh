@@ -1216,6 +1216,12 @@ async fn open_channel(
     Ok(Opened::None { why })
 }
 
+/// Says that the link is gone. The terminal is in raw mode then and the
+/// cursor anywhere, so the message brings its own line breaks.
+fn say_link_lost() {
+    eprint!("\r\nblessh: the Bluetooth link was lost\r\n");
+}
+
 /// Relays stdin/stdout over the L2CAP channel; returns the exit code.
 async fn relay_channel(stream: bluer::l2cap::Stream) -> Result<i32> {
     let stdio = bridge::stdio()?;
@@ -1227,7 +1233,7 @@ async fn relay_channel(stream: bluer::l2cap::Stream) -> Result<i32> {
     Ok(match out.end {
         End::Local | End::Cancelled | End::Peer(None) => 0,
         End::Peer(Some(e)) if e.raw_os_error() == Some(libc::ETIMEDOUT) => {
-            warn!("link lost");
+            say_link_lost();
             3
         }
         End::Peer(Some(e)) => {
@@ -1261,7 +1267,7 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
             2
         }
         Outcome::LinkLost => {
-            warn!("link lost");
+            say_link_lost();
             3
         }
     };
