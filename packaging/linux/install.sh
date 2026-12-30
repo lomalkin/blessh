@@ -108,7 +108,9 @@ EOF
     # apt reads the file as its own user.
     chmod 755 "$tmp"
     say "downloading $file ($TAG)"
-    fetch "${BLESSH_BASE:-https://github.com/lomalkin/blessh/releases/download/$TAG}/$file" "$tmp/$file"
+    url=${BLESSH_BASE:-https://github.com/lomalkin/blessh/releases/download/$TAG}/$file
+    fetch "$url" "$tmp/$file" ||
+        fail "cannot download $url; nothing was installed (check the network and the clock)"
     echo "$sum  $tmp/$file" | sha256sum -c --status ||
         fail "$file does not match its checksum; nothing was installed"
     chmod 644 "$tmp/$file"

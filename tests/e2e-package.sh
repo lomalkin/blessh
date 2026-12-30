@@ -209,6 +209,17 @@ grep -q '^BLESSH_NAME=from-var$' /etc/default/blessh && grep -q '^BLESSH_ADAPTOR
     ! ls /etc/default | grep -q 'blessh\.dpkg'
 check "a reinstall leaves the settings file as the administrator has it" $?
 
+# A download that fails is said, with either tool (stand-ins for both).
+mkdir -p "$T/net"
+for tool in curl wget; do
+    printf '#!/bin/sh\nexit 8\n' > "$T/net/$tool"
+    chmod 755 "$T/net/$tool"
+    PATH="$T/net:$PATH" BLESSH_BASE=http://127.0.0.1 sh "$T/install.sh" > "$T/out" 2>&1; rc=$?
+    [ $rc = 1 ] && grep -q 'cannot download http://127.0.0.1/blessh_' "$T/out"
+    check "installer says that a download failed ($tool)" $?
+    rm "$T/net/$tool"
+done
+
 # Bluetooth blocked when the installer turns the server on: lifted only
 # where the system itself starts with its radios blocked and the server is
 # not on yet (stand-in files for /sys, and a systemctl that does what works
