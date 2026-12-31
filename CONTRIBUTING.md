@@ -59,9 +59,12 @@ A security problem is not reported in a public issue: see
 
 ## Pull requests
 
-* One fix or one feature per pull request, on a branch made from `dev`.
-  A pull request that contains another open pull request cannot be
-  reviewed or merged by itself: send them one after another.
+* Branch from `main` (the last release) or from `dev` (what comes next),
+  as you like, and open the pull request against either. It is merged into
+  `dev`; moving it there and bringing it up to date is our work, not yours.
+* One fix or one feature per pull request. A pull request that contains
+  another open pull request cannot be reviewed or merged by itself: send
+  them one after another.
 * The title names the area and the change, for example `Linux server:
   advertise again when the adapter is switched back on`. Pull requests
   are squashed, so the title becomes the commit and a line of the
