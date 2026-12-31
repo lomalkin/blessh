@@ -119,7 +119,23 @@ check "first installation makes the settings file" $?
 check "... which is not a conffile: no upgrade asks about it" $?
 blesshctl status 2>&1 | grep -q '^  Settings  *4 sessions, L2CAP on, not discoverable$'
 check "status shows the settings that apply" $?
-sed -i 's/^BLESSH_NAME=$/BLESSH_NAME=from-var/; s/^BLESSH_MAX_SESSIONS=4$/BLESSH_MAX_SESSIONS=2/' /etc/default/blessh
+[ "$(grep -c '^BLESSH_[A-Z0-9_]*=$' /etc/default/blessh)" = 6 ] && [ "$(grep -c '^BLESSH_' /etc/default/blessh)" = 7 ] &&
+    grep -qx 'BLESSH_ARGS=""' /etc/default/blessh
+check "the settings file writes no default down" $?
+# The variables as the service gets them, all empty: the server starts as
+# without them.
+sed -n 's/^BLESSH_ARGS=""$//; /^BLESSH_/p' /etc/default/blessh > "$T/empty"
+[ "$(env $(cat "$T/empty") blesshctl run --print-name)" = "$(blesshctl run --print-name)" ]
+check "the server takes empty variables" $?
+# The values a file from before 0.5.0 has.
+cp /etc/default/blessh "$T/default"
+sed -i 's/^\(BLESSH_MAX_SESSIONS=\)$/\14/; s/^\(BLESSH_L2CAP=\)$/\1yes/; s/^\(BLESSH_DISCOVERABLE=\|BLESSH_UNBLOCK_BLUETOOTH_ON_START=\)$/\1no/' /etc/default/blessh
+[ "$(grep -c '^BLESSH_[A-Z0-9_]*=[a-z0-9]' /etc/default/blessh)" = 4 ] &&
+    blesshctl status 2>&1 | grep -q '^  Settings  *4 sessions, L2CAP on, not discoverable$' &&
+    [ -n "$(env $(grep '^BLESSH_[A-Z0-9_]*=[a-z0-9]' /etc/default/blessh) blesshctl run --print-name)" ]
+check "a settings file from before 0.5.0, with the defaults as values, says the same" $?
+cp "$T/default" /etc/default/blessh
+sed -i 's/^BLESSH_NAME=$/BLESSH_NAME=from-var/; s/^BLESSH_MAX_SESSIONS=$/BLESSH_MAX_SESSIONS=2/' /etc/default/blessh
 blesshctl status 2>&1 | grep -q '^  Name  *from-var (BLESSH_NAME)$' &&
     blesshctl status 2>&1 | grep -q '^  Settings  *2 sessions (BLESSH_MAX_SESSIONS), L2CAP on, not discoverable$'
 check "status: a variable, and where the value comes from" $?
@@ -169,6 +185,9 @@ check "unblock-bluetooth does nothing unless asked" $?
 BLESSH_RFKILL="$T/rfkill" BLESSH_UNBLOCK_BLUETOOTH_ON_START=no /usr/lib/blessh/unblock-bluetooth > "$T/out" 2>&1
 [ "$(cat "$T/rfkill/rfkill0/soft")" = 1 ]
 check "... nor with no" $?
+BLESSH_RFKILL="$T/rfkill" BLESSH_UNBLOCK_BLUETOOTH_ON_START= /usr/lib/blessh/unblock-bluetooth > "$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && [ "$(cat "$T/rfkill/rfkill0/soft")" = 1 ] && [ ! -s "$T/out" ]
+check "... nor with nothing" $?
 BLESSH_RFKILL="$T/rfkill" BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes /usr/lib/blessh/unblock-bluetooth > "$T/out" 2>&1
 [ "$(cat "$T/rfkill/rfkill0/soft")" = 0 ] && grep -q 'was blocked by rfkill; unblocked' "$T/out"
 check "with yes it lifts a soft block of Bluetooth and says so" $?
@@ -176,7 +195,7 @@ check "with yes it lifts a soft block of Bluetooth and says so" $?
 check "... and leaves other radios alone" $?
 grep -q 'ExecStartPre=+/usr/lib/blessh/unblock-bluetooth' /usr/lib/systemd/system/blessh-server.service
 check "service runs unblock-bluetooth before the server" $?
-grep -q '^BLESSH_UNBLOCK_BLUETOOTH_ON_START=no$' /usr/share/blessh/default
+grep -q '^BLESSH_UNBLOCK_BLUETOOTH_ON_START=$' /usr/share/blessh/default
 check "the settings file has it, off" $?
 grep -q '^ExecStart=/usr/bin/blessh --ctl run ' /usr/lib/systemd/system/blessh-server.service
 check "service starts the server" $?

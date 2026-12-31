@@ -57,10 +57,10 @@ systemctl restart blessh-server`:
 |---|---|
 | `BLESSH_NAME` | advertised name; empty: the static host name from `/etc/hostname`, which neither DHCP nor avahi's renames on mDNS conflicts change |
 | `BLESSH_ADAPTER` | Bluetooth adapter, for example `hci1`; empty: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot; the adapter's address (`AA:BB:CC:DD:EE:FF`, shown by `blesshctl status`) can be given instead and stays |
-| `BLESSH_MAX_SESSIONS` | sessions at a time over all transports (4; `MaxConnections` in `blessh-session.socket` must allow as many) |
-| `BLESSH_L2CAP` | `no` serves the GATT stream only |
-| `BLESSH_DISCOVERABLE` | `yes` also shows the server in the Bluetooth device lists of phones and computers (see below) |
-| `BLESSH_UNBLOCK_BLUETOOTH_ON_START` | `yes` lifts an rfkill block of Bluetooth when the server starts (see [Bluetooth blocked at start](#bluetooth-blocked-at-start)) |
+| `BLESSH_MAX_SESSIONS` | sessions at a time over all transports; empty: 4 (`MaxConnections` in `blessh-session.socket` must allow as many) |
+| `BLESSH_L2CAP` | `no` serves the GATT stream only; empty: `yes` |
+| `BLESSH_DISCOVERABLE` | `yes` also shows the server in the Bluetooth device lists of phones and computers (see below); empty: `no` |
+| `BLESSH_UNBLOCK_BLUETOOTH_ON_START` | `yes` lifts an rfkill block of Bluetooth when the server starts (see [Bluetooth blocked at start](#bluetooth-blocked-at-start)); empty: `no` |
 | `BLESSH_ARGS` | other options of `blesshctl run --help`, as on a command line |
 
 Each of the first five is also an option of the server (`--name`,
@@ -73,8 +73,11 @@ comes from, says which one is not valid, and notes a file that was
 changed after the server started.
 
 The package makes the file at the first installation and does not touch
-it again, so an upgrade never asks about it. The variables of the
-installed version, with their defaults, are in `/usr/share/blessh/default`.
+it again, so an upgrade never asks about it. An empty variable counts as
+not set: the default of the installed version applies, also after an upgrade
+that changes it. A file made before 0.5.0 has the defaults of its time as
+values, which stay. The variables of the installed version, with their
+defaults, are in `/usr/share/blessh/default`.
 
 ### Receive MTUs of the L2CAP channels
 
