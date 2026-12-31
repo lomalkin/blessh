@@ -192,7 +192,7 @@ curl --socks5-hostname localhost:1080 -O https://example.com/firmware.bin
 ```
 
 More of this kind, the board's network from the client (`-D`) and a jump
-through the board (`ssh -J`): [docs/client.md](docs/client.md#ports-and-proxies).
+through the board (`blessh -J`): [docs/client.md](docs/client.md#ports-and-proxies).
 
 More: [docs/client.md](docs/client.md).
 

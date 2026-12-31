@@ -103,6 +103,7 @@ blessh
 | S1 | Install | Package installs with the server off; `blesshctl enable` prints the fingerprint and login policy, both units active, journal shows `ready` |
 | S2 | Discovery | The server appears in the client's scan, and not in the phone's Bluetooth settings (unless `--discoverable`) |
 | S3 | Login | First connect shows the fingerprint `blesshctl enable` printed; logins succeed and fail as over network SSH (key login; password login only where the system allows it) |
+| S3a | A jump, from a Linux or macOS client | `blessh -J <server> <host>` and `blessh -J <server>,<host 2> <host>` with network hosts behind the server: blessh's line names the server, and `echo $SSH_CONNECTION` on `<host>` begins with the address of the server (of `<host 2>`), not of the client; `scp -S blessh -J <server>` copies a file; `blessh -W <host>:22 <server>` prints the host's SSH banner. With the server's Bluetooth off the command fails, and its sshd logs no connection from the client |
 | S4 | Full-screen programs | `htop`, `vim` or `nano`, `tmux` draw and respond correctly |
 | S5 | Window resize | Rotating the phone (or resizing the terminal) resizes the remote terminal (`stty size`) |
 | S6 | Bulk output | `cat /usr/share/common-licenses/GPL-3` or `dmesg` finishes; Ctrl+C during long output stops it |
