@@ -52,9 +52,10 @@ the `Include` line in `/etc/blessh/sshd_config`; the file sets `SetEnv
 BLESSH=1` there, so a session can tell that it came over BLE. Nothing of
 blessh runs as root, so `brew upgrade` needs no sudo; a running server
 restarts itself with the new version once no session is open. An upgrade
-does not touch the launchd job or `/etc/blessh/sshd_config`; `blesshctl
-enable` can be run again at any time and brings the job up to
-date if a new version changed it. A configuration file that is already
+does not touch the launchd job or `/etc/blessh/sshd_config`: Homebrew has no
+rights for that. If a new version has another job, `blesshctl status` and the
+server's log say so; the old one goes on working, and `blesshctl enable`,
+run again, replaces it (sudo). `enable` can be run at any time. A configuration file that is already
 there is kept as it is.
 
 Homebrew leaves the service's own file,

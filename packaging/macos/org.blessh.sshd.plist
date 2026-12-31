@@ -3,8 +3,9 @@
 <!-- LaunchDaemon installed by `blesshctl enable`: like Apple's ssh.plist
      (Remote Login), but listening on 127.0.0.1 only. launchd starts the
      system's sshd for every connection, which the BLE server opens for
-     each session; sshd reads /etc/blessh/sshd_config, which includes the
-     system configuration. Nothing of blessh runs as root.
+     each session, at most 42 at a time as Apple's; sshd reads
+     /etc/blessh/sshd_config, which includes the system configuration.
+     Nothing of blessh runs as root.
      docs/macos-server.md explains the choice. -->
 <plist version="1.0">
 <dict>
@@ -33,6 +34,8 @@
 	<dict>
 		<key>Wait</key>
 		<false/>
+		<key>Instances</key>
+		<integer>42</integer>
 	</dict>
 	<key>StandardErrorPath</key>
 	<string>/dev/null</string>
