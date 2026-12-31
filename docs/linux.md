@@ -126,7 +126,9 @@ keys apply, with its `sshd_config.d` drop-ins. `ssh.service` itself may
 stay disabled. Settings meant for BLE sessions only go above the `Include`
 line in `/etc/blessh/sshd_config` (sshd uses the first value it reads); the
 file sets `SetEnv BLESSH=1` there, so a session can tell that it came over
-BLE. sshd sees no source address for BLE clients, so `Match Address`
+BLE. sshd takes only the first `SetEnv` line it reads, so one in the system's
+configuration has no effect in BLE sessions: add its variables to the line in
+`/etc/blessh/sshd_config` (`SetEnv BLESSH=1 NAME=value`). sshd sees no source address for BLE clients, so `Match Address`
 blocks do not apply to them. Show what BLE sessions get:
 
 ```
@@ -246,7 +248,7 @@ file is on the disk. The script waits for both. After `rfkill unblock` by
 hand, wait ten seconds and run `sync` before you cut the power.
 
 The script ends with status 0 also when the server is not serving yet.
-After an installation that nobody watches, ask `blesshctl status`: it
+After an installation that nobody watches, ask `sudo blesshctl status`: it
 ends with 0 when a client can connect, else with 3.
 
 Where BLE is the way into the machine, `BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes`
@@ -290,8 +292,10 @@ back after such a failure.
 `blesshctl status` ends with status 0 when a client can connect, and
 with 3 when the server is not serving, whatever the reason: it is not
 running, its adapter is off, blocked or missing, the controller does
-not answer, or sshd is missing or has no configuration it can use. A
-script can act on that.
+not answer, or sshd is missing, has no host keys or no configuration it can
+use. A script can act on that if it asks as root (`sudo blesshctl status`):
+without root sshd's host keys and configuration are not checked, and status
+can end with 0 although every session is refused.
 
 A controller can also answer and still not work: the link comes up, no
 data gets through, and connections time out. Status cannot see that. It is

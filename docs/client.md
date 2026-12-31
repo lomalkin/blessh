@@ -371,6 +371,9 @@ to do.
   when sending to a Pi Zero 2 W. It is for a terminal and small files. Copy
   larger ones with `rsync --partial`, which goes on after a break, or bring
   up the board's network and use that.
+* **Ctrl+C in long output takes up to 20 seconds** (`yes`, `cat` of a large
+  file): what the server has sent already, about a megabyte, comes through
+  before the prompt does. Look at long output with `less`.
 * **Several sessions at once share the link.** While one of them moves
   data, typing in another can wait a few seconds, and a new login takes
   longer or fails: wait for the transfer to end. Give a transfer a `blessh`
