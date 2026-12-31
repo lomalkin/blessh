@@ -49,6 +49,8 @@ jobs:
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: No command by its old name
+        run: tests/old-words.py
       - name: Formatting
         run: cargo fmt --check
       - name: Clippy

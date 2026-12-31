@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- LaunchDaemon installed by `blessh server enable`: like Apple's ssh.plist
+<!-- LaunchDaemon installed by `blesshctl enable`: like Apple's ssh.plist
      (Remote Login), but listening on 127.0.0.1 only. launchd starts the
      system's sshd for every connection, which the BLE server opens for
      each session; sshd reads /etc/blessh/sshd_config, which includes the

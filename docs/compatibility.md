@@ -47,6 +47,8 @@ extended") may differ from this list towards a peer that has given it.
   common have a version of it in common.
 * **Payload:** a plain SSH connection to the server's sshd with the
   system host keys; the package never changes them.
+* **Command line:** after `blessh` comes a server, `user@server`, or
+  nothing for the list.
 * **Behaviour:** the server ends a session when its channel or link goes
   away; a GATT client that subscribes while another device holds the
   stream gets CLOSE 1.

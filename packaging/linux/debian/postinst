@@ -1,15 +1,15 @@
 #!/bin/sh
 set -e
 
-# The server stays off until `blessh server enable`, which also prints its
-# checks (`blessh server status`). A first installation prints how to
+# The server stays off until `blesshctl enable`, which also prints its
+# checks (`blesshctl status`). A first installation prints how to
 # connect and how to serve; an upgrade restarts a server that is on.
 
 help() {
     echo "blessh $(dpkg-query -W -f '${Version}' blessh): SSH over Bluetooth LE"
     echo "  Connect   blessh                   pick a server in range"
     echo "            blessh user@server       by its name"
-    echo "  Serve     blessh server enable     the server is off until then"
+    echo "  Serve     blesshctl enable         the server is off until then"
     if [ ! -x /usr/sbin/sshd ]; then
         echo "            (it needs OpenSSH's server first: sudo apt install openssh-server)"
     fi
@@ -41,7 +41,7 @@ if [ "$1" = configure ]; then
             # shellcheck disable=SC2086
             systemctl restart $units
             echo "blessh $(dpkg-query -W -f '${Version}' blessh): the server was restarted"
-            /usr/bin/blessh server status || true
+            /usr/bin/blessh --ctl status || true
         fi
     fi
     if [ -z "$2" ]; then

@@ -1,7 +1,7 @@
 # Homebrew formula of blessh, published to the tap lomalkin/homebrew-tap by
 # the release job; render.sh fills in the version, URL and checksum of the
 # macOS tarball. One program is the client and the server; the server is
-# a Homebrew service that `blessh server enable` starts
+# a Homebrew service that `blesshctl enable` starts
 # (docs/macos-server.md).
 class Blessh < Formula
   desc "SSH over Bluetooth Low Energy"
@@ -36,7 +36,11 @@ class Blessh < Formula
       fi
       exec "$stable" "$@"
     SH
-    chmod 0755, bin/"blessh"
+    (bin/"blesshctl").write <<~SH
+      #!/bin/sh
+      exec "#{opt_bin}/blessh" --ctl "$@"
+    SH
+    chmod 0755, [bin/"blessh", bin/"blesshctl"]
   end
 
   post_install_steps do
@@ -46,7 +50,7 @@ class Blessh < Formula
   end
 
   service do
-    run [opt_bin/"blessh", "server", "run"]
+    run [opt_bin/"blessh", "--ctl", "run"]
     keep_alive true
     log_path var/"log/blessh.log"
     error_log_path var/"log/blessh.log"
@@ -60,10 +64,12 @@ class Blessh < Formula
       macOS asks once for permission to use Bluetooth.
 
       Run a blessh server on this Mac:
-        blessh server enable     # asks for sudo once
-        blessh server disable    # stops the server and removes its sshd setup
+        blesshctl enable     # asks for sudo once
+        blesshctl disable    # stops the server and removes its sshd setup
       Remote Login does not need to be on.
-      The server restarts itself after an upgrade.
+      The server restarts itself after an upgrade. Do not run `brew services
+      restart blessh` in a session over Bluetooth: it stops the server and ends
+      with the session, before it has started the server again.
     EOS
   end
 
@@ -72,6 +78,6 @@ class Blessh < Formula
     version = self.version.to_s.sub(".rc", "~rc")
     assert_match "blessh #{version}", shell_output("#{bin}/blessh --version")
     assert_match "blessh #{version}", shell_output("#{libexec}/blessh --version")
-    assert_match "blessh server", shell_output("#{bin}/blessh server --help")
+    assert_match "Usage: blesshctl", shell_output("#{bin}/blesshctl --help")
   end
 end

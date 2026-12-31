@@ -9,8 +9,8 @@ Building, testing and releasing blessh. Repository conventions:
 ```
 crates/blessh-core     protocol code without I/O, shared by every platform
 crates/blessh-ble      Bluetooth layer: BlueZ (Linux) and CoreBluetooth (macOS)
-crates/blessh-server   the server as a library (`blessh server ...`)
-crates/blessh-client   the one program, blessh: client, and the server commands
+crates/blessh-server   the server as a library
+crates/blessh-client   the one program, blessh: client, and the commands of blesshctl
 packaging/linux        Debian package: systemd units, sshd_config, maintainer scripts,
                        the installer script
 packaging/macos        Info.plist, the sshd launchd job, tarball and signing
@@ -25,6 +25,7 @@ Details of each component: [architecture.md](architecture.md).
 
 ```
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
+tests/old-words.py                      # no command by its name from before 0.5.0
 cargo test                              # protocol, relay, client and server unit tests
 cargo build && tests/e2e-loopback.sh    # ssh ↔ simulated BLE ↔ sshd -i, no radio needed
 tests/e2e-vhci.sh                       # both transports over BlueZ with btvirt (root; testing.md)

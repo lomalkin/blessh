@@ -1,4 +1,4 @@
-//! The output of `blessh server status` on every platform: a table of
+//! The output of `blesshctl status` on every platform: a table of
 //! checks (what, its state, OK/WARN/FAIL/NOTE, and for anything but OK a
 //! short reason or fix), then facts about the server, one per line.
 

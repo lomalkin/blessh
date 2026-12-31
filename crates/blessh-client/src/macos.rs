@@ -156,14 +156,12 @@ fn read_info(central: &Central, found: &Found) -> io::Result<String> {
 
 /// A server this Mac is connected to already, which may not advertise
 /// while the link is up: selected by identifier or by the name in its INFO.
-fn connected_server(central: &Central, target: Option<&str>) -> Option<(Found, String)> {
+fn connected_server(central: &Central, target: &str) -> Option<(Found, String)> {
     for f in central.connected() {
-        let by_id = target.map_or(true, |t| f.id.eq_ignore_ascii_case(t));
+        let by_id = f.id.eq_ignore_ascii_case(target);
         match read_info(central, &f) {
             Ok(info)
-                if by_id
-                    || protocol::info_name(&info)
-                        .is_some_and(|n| target.is_some_and(|t| name::same(n, t))) =>
+                if by_id || protocol::info_name(&info).is_some_and(|n| name::same(n, target)) =>
             {
                 return Some((f, info));
             }
@@ -189,7 +187,7 @@ const QUICK_SCAN: Duration = Duration::from_secs(5);
 /// All of this ends with the scan time. A server whose link is up by then
 /// has the usual time to give its INFO.
 fn by_name(central: &Central, wanted: &str, scan_timeout: Duration) -> io::Result<(Found, String)> {
-    if let Some(c) = connected_server(central, Some(wanted)) {
+    if let Some(c) = connected_server(central, wanted) {
         return Ok(c);
     }
     let known = crate::cache::device_of(wanted);
@@ -250,7 +248,7 @@ fn by_name(central: &Central, wanted: &str, scan_timeout: Duration) -> io::Resul
 /// The server on device `id`, which a scan just saw (`--device`):
 /// connected without scanning again when CoreBluetooth knows it.
 fn on_device(central: &Central, id: &str, scan_timeout: Duration) -> io::Result<(Found, String)> {
-    if let Some(c) = connected_server(central, Some(id)) {
+    if let Some(c) = connected_server(central, id) {
         return Ok(c);
     }
     if let Some(found) = central.known(id) {
@@ -259,7 +257,7 @@ fn on_device(central: &Central, id: &str, scan_timeout: Duration) -> io::Result<
             Err(e) => log::debug!("known device {id}: {e}"),
         }
     }
-    let found = scan_for(central, Some(id), scan_timeout)?;
+    let found = scan_for(central, id, scan_timeout)?;
     let info = read_info(central, &found)?;
     Ok((found, info))
 }
@@ -296,26 +294,24 @@ fn channel_version(info: &str) -> io::Result<u8> {
 /// Finds the server, connects and reads INFO. CoreBluetooth calls block,
 /// so this runs off the async runtime.
 fn open(
-    target: Option<String>,
+    target: String,
     device: Option<String>,
     scan_timeout: Duration,
 ) -> io::Result<(Central, Found, Offer)> {
     let central = bluetooth()?;
     let (found, info) = match &device {
         Some(id) => on_device(&central, id, scan_timeout)?,
-        None => match (wanted_name(target.as_deref()), target.as_deref()) {
-            (Some(name), _) => by_name(&central, name, scan_timeout)?,
-            (None, id) => match connected_server(&central, id) {
-                Some(c) => c,
-                None => {
-                    let found = scan_for(&central, id, scan_timeout)?;
-                    let info = read_info(&central, &found)?;
-                    (found, info)
-                }
-            },
+        None if wanted_name(&target).is_some() => by_name(&central, &target, scan_timeout)?,
+        None => match connected_server(&central, &target) {
+            Some(c) => c,
+            None => {
+                let found = scan_for(&central, &target, scan_timeout)?;
+                let info = read_info(&central, &found)?;
+                (found, info)
+            }
         },
     };
-    if let Err(other) = check_name(&info, &found.id, wanted_name(target.as_deref())) {
+    if let Err(other) = check_name(&info, &found.id, wanted_name(&target)) {
         central.disconnect(&found.peripheral);
         return Err(io::Error::other(other));
     }
@@ -342,20 +338,15 @@ fn open(
     Ok((central, found, offer))
 }
 
-/// The server on a device, or the first one heard.
-fn scan_for(central: &Central, id: Option<&str>, scan_timeout: Duration) -> io::Result<Found> {
-    let mut search = id.map(Search::new);
+/// The server on a device.
+fn scan_for(central: &Central, id: &str, scan_timeout: Duration) -> io::Result<Found> {
+    let mut search = Search::new(id);
     central
         .scan(scan_timeout, None, |f| {
-            if let Some(s) = &mut search {
-                s.hears(&f.id, f.local_name.as_deref(), false);
-            }
-            id.map_or(true, |id| f.id.eq_ignore_ascii_case(id))
+            search.hears(&f.id, f.local_name.as_deref(), false);
+            f.id.eq_ignore_ascii_case(id)
         })?
-        .ok_or_else(|| {
-            let none = "no blessh server found".to_owned();
-            io::Error::other(search.map_or(none, |s| s.not_found()))
-        })
+        .ok_or_else(|| io::Error::other(search.not_found()))
 }
 
 /// Opens the first of the server's channels that passes the handshake, and

@@ -30,7 +30,7 @@ authentication and encryption.
 * Use BlueZ 5.76 or later (Debian trixie) where the GATT stream is in use.
   With older BlueZ, other BLE devices nearby can break an active GATT
   session or observe its encrypted traffic and keystroke timing (S-2);
-  `blessh server status` warns about this. L2CAP channels are not affected.
+  `blesshctl status` warns about this. L2CAP channels are not affected.
 
 ## Threat model
 
@@ -64,9 +64,9 @@ the phone.
 | Component | Runs as | Input from A1 | Controls |
 |---|---|---|---|
 | bluetoothd (BlueZ) | root | ATT/GATT, SMP, L2CAP | distribution package; not modified by blessh |
-| `blessh server run` | `_blessh`, no capabilities, `NoNewPrivs`, seccomp `@system-service`, read-only file system, private `/tmp`, `AF_UNIX`/`AF_BLUETOOTH` only (systemd exposure 1.7); D-Bus policy limits it to the BlueZ calls it needs | BleStream frames | sans-IO protocol state machine with bounded buffers (reorder window 64 frames, credit-limited receive queue, 8 KiB read-ahead); fuzzed, model checked |
+| `blesshctl run` | `_blessh`, no capabilities, `NoNewPrivs`, seccomp `@system-service`, read-only file system, private `/tmp`, `AF_UNIX`/`AF_BLUETOOTH` only (systemd exposure 1.7); D-Bus policy limits it to the BlueZ calls it needs | BleStream frames | sans-IO protocol state machine with bounded buffers (reorder window 64 frames, credit-limited receive queue, 8 KiB read-ahead); fuzzed, model checked |
 | `/run/blessh/session.sock` | socket `0600 _blessh` | none (daemon only) | systemd socket activation, `MaxConnections=4` |
-| `blessh server session` | root, per session | none directly; one line from the daemon | strict parser (fixed format, 128 bytes, 10 s timeout); execs sshd |
+| `blesshctl session` | root, per session | none directly; one line from the daemon | strict parser (fixed format, 128 bytes, 10 s timeout); execs sshd |
 | `sshd -i -f /etc/blessh/sshd_config` | root, then the user | SSH protocol | OpenSSH with the system SSH server's configuration (the file only includes `/etc/ssh/sshd_config`) |
 
 The SSH host keys are the system's (`0600 root`); the daemon reads only the
@@ -77,7 +77,7 @@ public key, to log its fingerprint.
 | ID | Severity | Status | Summary |
 |---|---|---|---|
 | S-1 | Medium | Fixed before the first release | Journal entries could be forged through CLOSE messages |
-| S-2 | Medium | Documented, `blessh server status` warns (BlueZ < 5.76) | Other BLE devices can inject into or observe the active session |
+| S-2 | Medium | Documented, `blesshctl status` warns (BlueZ < 5.76) | Other BLE devices can inject into or observe the active session |
 | S-3 | Medium | Partly mitigated, rest accepted | One device can occupy every session slot |
 | S-4 | Medium | Accepted; public keys only are recommended | Password guessing over BLE is not rate limited by source |
 | S-5 | Low | Fixed before the first release | A compromised daemon controls all of BlueZ over D-Bus |
@@ -123,12 +123,12 @@ does not call Acquire* for it.
 
 Affected: Bookworm (5.66). Not affected: Trixie (5.82). No CVE was found
 for the upstream fixes, which went in as ordinary bug fixes; Debian
-bookworm's bluez 5.66-1+deb12u2 does not carry them.
-Decision: BlueZ ≥ 5.76 is recommended (Recommendations) and `blessh server
-status` (also printed by `enable`) warns on older versions. Not done: disconnecting other LE devices during a session
-(it would also cut unrelated devices) and keystroke timing obfuscation in
-the client (it costs bandwidth on a slow link); the exposure is accepted
-with this documentation.
+bookworm's bluez 5.66-1+deb12u2 does not carry them. Decision: BlueZ ≥
+5.76 is recommended (Recommendations) and `blesshctl status` (also printed
+by `enable`) warns on older versions. Not done: disconnecting other LE
+devices during a session (it would also cut unrelated devices) and
+keystroke timing obfuscation in the client (it costs bandwidth on a slow
+link); the exposure is accepted with this documentation.
 
 ### S-3 Session slot occupation
 
@@ -193,7 +193,7 @@ over the network with the same rights anyway.
 
 The advertisement and the INFO characteristic contain the host name, which
 anyone nearby can read. Use `BLESSH_NAME` in `/etc/default/blessh` to
-advertise something else; `blessh server status` says so. Since 0.3.0 the
+advertise something else; `blesshctl status` says so. Since 0.3.0 the
 Linux server stays out of the Bluetooth device lists of phones and
 computers by default, which hides nothing from a scanner
 ([linux.md](linux.md#visibility)).
@@ -210,7 +210,7 @@ a later protocol version.
 
 ### S-9 Audit fields from the daemon
 
-`blessh server session` (root) logs the session id and device address the daemon
+`blesshctl session` (root) logs the session id and device address the daemon
 sends. Only `_blessh` can connect to the session socket, so the line is as
 trustworthy as the daemon; a compromised daemon (A3) could forge it, but
 gains nothing else: sshd still authenticates.
@@ -229,7 +229,7 @@ own host key. Passwords were allowed over BLE even where the administrator
 had turned them off for network SSH, and `AllowUsers`, `Match` blocks or
 drop-ins in `sshd_config.d` did not apply; nothing pointed this out.
 Fixed: `/etc/blessh/sshd_config` only includes `/etc/ssh/sshd_config`,
-the system host keys are used, and `blessh server status` prints the
+the system host keys are used, and `blesshctl status` prints the
 resulting policy (passwords, root login, allowed users). Settings for BLE alone can
 go above the `Include`. `tests/e2e-package.sh` checks this in CI.
 

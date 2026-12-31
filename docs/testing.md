@@ -12,12 +12,13 @@ not done until these pass.
 | Check | How |
 |---|---|
 | Formatting, lints | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` |
-| Protocol state machine, relay, preamble, client argument parsing; the server list on a pseudo-terminal with a fake scanner and ssh (keys, ssh's arguments, the terminal restored, the scan ended) | `cargo test` |
-| OpenSSH ↔ BleStream ↔ `sshd -i`, MTU 20/185/512, packet reordering, 300 KB each way, PTY; session socket with `blessh server session` | `tests/e2e-loopback.sh` |
+| No command by its name from before 0.5.0 in any file; the exceptions are listed in the script | `tests/old-words.py` |
+| Protocol state machine, relay, preamble, client argument parsing, servers named like commands; the server list on a pseudo-terminal with a fake scanner and ssh (keys, ssh's arguments, the terminal restored, the scan ended) | `cargo test` |
+| OpenSSH ↔ BleStream ↔ `sshd -i`, MTU 20/185/512, packet reordering, 300 KB each way, PTY; session socket with `blesshctl session` | `tests/e2e-loopback.sh` |
 | Licences, sources, RustSec advisories (main and fuzz crate) | `cargo deny check` (`deny.toml`) |
 | Fuzzing smoke test, 30 s per target | job `fuzz-smoke` (`cargo +nightly fuzz run --fuzz-dir tests/fuzz …`) |
 | The package `blessh` for arm64 and amd64 | job `deb`; locally `tests/docker/build-deb.sh` |
-| The package in clean bookworm and trixie, installed by the installer script (wrong checksum, `--server` without sshd, unknown option refused; Bluetooth blocked, with stand-in files): the server stays off until enabled, BLE sessions get the system SSH configuration, `blessh server status`, the client runs, purge | job `package` (`tests/e2e-package.sh`; locally `tests/docker/test-package.sh`) |
+| The package in clean bookworm and trixie, installed by the installer script (wrong checksum, `--server` without sshd, unknown option refused; Bluetooth blocked, with stand-in files): the server stays off until enabled, BLE sessions get the system SSH configuration, `blesshctl status`, the client runs, purge | job `package` (`tests/e2e-package.sh`; locally `tests/docker/test-package.sh`) |
 | macOS build, unit tests and the tarball with the launchd jobs | job `macos` |
 | Protocol state machine (Kotlin, shared test vectors) | `BleStreamLinkTest` in the ConnectBot fork CI |
 
@@ -55,7 +56,7 @@ Server:
 
 ```
 sudo apt install ./blessh_<version>_<arch>.deb
-blessh server enable
+blesshctl enable
 ```
 
 or the installer script with `--server` (README, "Installing"). `enable`
@@ -85,8 +86,8 @@ ConnectBot):
 1. Hosts → **+** → protocol **blessh** → **Scan for Bluetooth LE servers**,
    allow "Nearby devices", pick the server, enter the user name, give the
    host a nickname of its own, save.
-2. Tap the host, compare the fingerprint with the one `blessh server
-   enable` printed, log in.
+2. Tap the host, compare the fingerprint with the one `blesshctl enable`
+   printed, log in.
 
 Desktop Linux client (optional):
 
@@ -99,9 +100,9 @@ blessh
 
 | ID | Case | Pass criteria |
 |---|---|---|
-| S1 | Install | Package installs with the server off; `blessh server enable` prints the fingerprint and login policy, both units active, journal shows `ready` |
+| S1 | Install | Package installs with the server off; `blesshctl enable` prints the fingerprint and login policy, both units active, journal shows `ready` |
 | S2 | Discovery | The server appears in the client's scan, and not in the phone's Bluetooth settings (unless `--discoverable`) |
-| S3 | Login | First connect shows the fingerprint `blessh server enable` printed; logins succeed and fail as over network SSH (key login; password login only where the system allows it) |
+| S3 | Login | First connect shows the fingerprint `blesshctl enable` printed; logins succeed and fail as over network SSH (key login; password login only where the system allows it) |
 | S4 | Full-screen programs | `htop`, `vim` or `nano`, `tmux` draw and respond correctly |
 | S5 | Window resize | Rotating the phone (or resizing the terminal) resizes the remote terminal (`stty size`) |
 | S6 | Bulk output | `cat /usr/share/common-licenses/GPL-3` or `dmesg` finishes; Ctrl+C during long output stops it |
@@ -119,7 +120,7 @@ blessh
 
 ```
 journalctl -u blessh-server | grep 'session '
-journalctl -u 'blessh-session@*' --grep '<session id>'   # names the unit
+journalctl -u 'blessh-session@*' --grep '<session id>' -o with-unit   # names the unit
 journalctl -u 'blessh-session@<n>-…'                      # that session's sshd lines
 ```
 

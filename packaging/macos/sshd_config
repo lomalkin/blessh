@@ -1,7 +1,7 @@
 # sshd configuration for SSH sessions over Bluetooth LE on macOS.
 #
-# `blessh server enable` installs the launchd job org.blessh.sshd, which
-# runs `/usr/sbin/sshd -i -f /etc/blessh/sshd_config` for every connection
+# `blesshctl enable` installs the launchd job org.blessh.sshd, which runs
+# `/usr/sbin/sshd -i -f /etc/blessh/sshd_config` for every connection
 # the BLE server makes to 127.0.0.1 port 22022. All settings, including the
 # host keys, come from /etc/ssh/sshd_config, included below; Remote Login
 # does not have to be on.

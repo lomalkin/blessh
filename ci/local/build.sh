@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the release packages without GitHub Actions, with the same checks
-# as .github/workflows/blessh.yml (fmt, clippy, tests, loopback e2e):
+# as .github/workflows/blessh.yml (old words, fmt, clippy, tests, loopback e2e):
 #   ci/local/build.sh <git ref> [deb version]
 # The deb version defaults to X.Y.Z-1 for a tag blessh-vX.Y.Z, X.Y.Z~rcN-1 for
 # blessh-vX.Y.Z-rc.N. Needs git and docker.
@@ -27,6 +27,7 @@ mkdir -p "$OUT"
 
 docker run --rm -e HOME=/root -e BLESSH_VERSION="${VER%-*}" -e BLESSH_COMMIT="$(git -C "$src" rev-parse HEAD)" -v "$src:/src" -v "$BUILD_DIR/cargo-registry:/opt/cargo/registry" -w /src blessh-build sh -euc "
   trap 'chown -R $(id -u):$(id -g) /src /opt/cargo/registry' EXIT
+  tests/old-words.py
   cargo fmt --check
   cargo clippy --all-targets -- -D warnings
   cargo test

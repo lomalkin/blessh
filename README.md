@@ -6,8 +6,9 @@
 `blessh alice@my-pi` opens an SSH session on a device nearby: no network,
 no IP address, no pairing. It is a second way into a headless board: set
 up Wi-Fi on a Raspberry Pi or fix a broken network without a serial cable
-or a monitor. One program, `blessh`, is the client and the server, on
-Linux and macOS. Website: [blessh.org](https://blessh.org).
+or a monitor. One program is the client and the server, on Linux and
+macOS: `blessh` connects, `blesshctl` manages the server and has the
+commands for scripts. Website: [blessh.org](https://blessh.org).
 
 ![blessh lists the servers in range; a key press opens an SSH session on a Raspberry Pi](docs/demo/blessh.gif)
 
@@ -15,10 +16,10 @@ Linux and macOS. Website: [blessh.org](https://blessh.org).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg">
-  <img src="docs/how-it-works.svg" alt="blessh runs the system ssh; ssh runs blessh proxy as its ProxyCommand; the proxy carries the SSH stream over Bluetooth LE to the blessh server on the device, which starts the system sshd">
+  <img src="docs/how-it-works.svg" alt="blessh runs the system ssh; ssh runs blesshctl proxy as its ProxyCommand; the proxy carries the SSH stream over Bluetooth LE to the blessh server on the device, which starts the system sshd">
 </picture>
 
-`blessh alice@my-pi` runs the system `ssh` with `blessh proxy` as its
+`blessh alice@my-pi` runs the system `ssh` with `blesshctl proxy` as its
 ProxyCommand. The proxy carries the SSH stream over Bluetooth LE (an L2CAP
 channel, GATT as the fallback) to the blessh server on the device, which
 starts the system `sshd` for the session. The SSH session runs end to end
@@ -64,9 +65,9 @@ brew install lomalkin/tap/blessh
 To serve this Mac over Bluetooth as well (optional):
 
 ```
-blessh server enable     # asks for sudo once
-blessh server status
-blessh server disable
+blesshctl enable         # asks for sudo once
+blesshctl status
+blesshctl disable
 ```
 
 macOS asks once whether blessh may use Bluetooth. Remote Login does not
@@ -84,7 +85,7 @@ curl -fsSL https://blessh.org/install.sh | sh -s -- --server
 
 It ends with a table of checks. A fresh Raspberry Pi OS can start with
 Bluetooth blocked: if the table says `blocked (rfkill)`, run `sudo rfkill
-unblock bluetooth` once, it is remembered. `blessh server status` shows the
+unblock bluetooth` once, it is remembered. `blesshctl status` shows the
 table again. Its line `Host key` is the fingerprint that ssh shows at the
 first login.
 
@@ -119,7 +120,7 @@ By hand: download `blessh_<version>_<arch>.deb` and `SHA256SUMS` from
 ```
 sha256sum -c --ignore-missing SHA256SUMS
 sudo apt install ./blessh_<version>_<arch>.deb
-blessh server enable     # the server is off until then; prints its checks
+blesshctl enable         # the server is off until then; prints its checks
 ```
 
 The server is hidden from the Bluetooth device lists of phones and
@@ -134,8 +135,11 @@ blessh alice@                        # the same, logging in as alice
 blessh alice@my-pi                   # connect by the advertised name
 blessh alice@my-pi uptime            # run one command
 blessh -L 8080:localhost:80 alice@my-pi   # any ssh option: a web page of the board on localhost:8080
-blessh scan                          # servers in range, for scripts
+blesshctl scan                       # servers in range, for scripts
 ```
+
+After `blessh` comes a server, `user@server`, or nothing for the list. The
+rest is in `blesshctl`: `blesshctl --help` lists its commands.
 
 A board whose Wi-Fi is down, brought back from a blessh session:
 
@@ -143,15 +147,15 @@ A board whose Wi-Fi is down, brought back from a blessh session:
 
 `blessh` runs the system ssh, so every ssh feature works. The server's
 host key is pinned as `blessh-<name>` in `~/.ssh/known_hosts`: on the first
-connection compare its fingerprint with the line `Host key` of `blessh
-server status` on the server. The user is chosen as ssh does
+connection compare its fingerprint with the line `Host key` of `blesshctl
+status` on the server. The user is chosen as ssh does
 (`user@`, `-l`, `~/.ssh/config`, else the current one). The same from
 `ssh_config`:
 
 ```
 Host my-pi
     User alice
-    ProxyCommand blessh proxy my-pi
+    ProxyCommand blesshctl proxy my-pi
     HostKeyAlias blessh-my-pi
 ```
 
@@ -192,7 +196,7 @@ More: [docs/client.md](docs/client.md).
 | SSH settings for BLE only | above the `Include` in `/etc/blessh/sshd_config` | same |
 | Server options | variables in `/etc/default/blessh` | — |
 | Shown in Bluetooth device lists | no; `BLESSH_DISCOVERABLE=yes` shows it | always (macOS decides) |
-| Server state | `blessh server status` | `blessh server status` |
+| Server state | `blesshctl status` | `blesshctl status` |
 | Server log | `journalctl -u blessh-server -u 'blessh-session@*'` | `$(brew --prefix)/var/log/blessh.log` |
 | Client cache | — | `~/.cache/blessh/devices` |
 
@@ -206,9 +210,9 @@ More: [docs/client.md](docs/client.md).
   audit, requirements, desktop systems, Bookworm.
 * [docs/macos-server.md](docs/macos-server.md): the macOS server, and why
   it reaches sshd the way it does.
-* [docs/client.md](docs/client.md): the `blessh` command, transports,
-  server names, [known limits](docs/client.md#known-limits), platform
-  notes.
+* [docs/client.md](docs/client.md): the commands `blessh` and `blesshctl`,
+  transports, server names, [known limits](docs/client.md#known-limits),
+  platform notes.
 * [docs/SECURITY.md](docs/SECURITY.md): recommendations, threat model,
   reporting vulnerabilities.
 * [docs/architecture.md](docs/architecture.md): design, platforms and

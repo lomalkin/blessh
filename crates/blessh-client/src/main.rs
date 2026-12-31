@@ -1,10 +1,13 @@
 //! blessh: SSH over Bluetooth Low Energy, client and server in one program.
 //!
 //! `blessh [ssh options] [user@]server [command]` runs the system ssh with
-//! a ProxyCommand of `blessh proxy`, which relays the session over BLE;
-//! without a server it lets the user pick one (`pick`); `blessh scan` lists
-//! servers in range; `blessh server ...` is the server (crate
-//! blessh-server). See `cli::USAGE`.
+//! a ProxyCommand that relays the session over BLE; without a server it
+//! lets the user pick one (`pick`). Everything else is a command after
+//! `--ctl`, which counts only as the first argument: `scan`, `proxy` (that
+//! ProxyCommand) and those of the server (crate blessh-server). The packages
+//! install `blesshctl`, a script that runs `blessh --ctl`. So the name of a
+//! server and a command never stand in the same place. See `cli::USAGE` and
+//! `cli::CTL_USAGE`.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cache;
@@ -20,7 +23,7 @@ mod responsible;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod search;
 
-use std::{io::IsTerminal, os::unix::process::CommandExt};
+use std::io::IsTerminal;
 
 use clap::Parser;
 
@@ -45,7 +48,7 @@ mod platform {
 }
 
 /// Commands that only print end quietly when their reader goes away
-/// (`blessh scan | head`), like other command-line tools; Rust ignores
+/// (`blesshctl scan | head`), like other command-line tools; Rust ignores
 /// SIGPIPE, which turns that into a panic. Not for the proxy and the
 /// server, which write to sockets and must see the error instead.
 fn default_sigpipe() {
@@ -71,64 +74,77 @@ fn exit_with_parent() {
         });
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let first = args.get(1).map(String::as_str);
-    let server =
-        first == Some("server") && args.get(2).is_none_or(|c| blessh_server::is_command(c));
-    let printing = match first {
-        Some("server") => !matches!(args.get(2).map(String::as_str), Some("run" | "session")),
-        Some("scan" | "-h" | "--help" | "help" | "-V" | "--version") | None => true,
-        _ => false,
-    };
-    if printing {
+/// Runs `blessh --ctl <args>` and returns the exit code.
+fn ctl(args: &[String]) -> i32 {
+    let command = args.first().map_or("--help", String::as_str);
+    if !matches!(command, "proxy" | "run" | "session") {
         default_sigpipe();
     }
-    if first == Some("scan") {
+    if command == "scan" {
         exit_with_parent();
     }
     // macOS asks about Bluetooth for the responsible process; these
     // commands use or check the permission as blessh itself.
     #[cfg(target_os = "macos")]
-    if matches!(first, Some("scan" | "proxy"))
-        || server
-            && matches!(
-                args.get(2).map(String::as_str),
-                Some("enable" | "disable" | "status")
-            )
-    {
+    if matches!(command, "scan" | "proxy" | "enable" | "disable" | "status") {
         if let Some(code) = responsible::respawn() {
-            std::process::exit(code);
+            return code;
         }
     }
-    if server {
-        std::process::exit(blessh_server::main(&args[2..]));
+    // The first is what clap prints as the program's name.
+    let argv: Vec<String> = std::iter::once(format!("blesshctl {command}"))
+        .chain(args.iter().skip(1).cloned())
+        .collect();
+    match command {
+        "scan" => {
+            blessh_core::logging::init("warn");
+            platform::scan(cli::ScanArgs::parse_from(argv))
+        }
+        "proxy" => {
+            blessh_core::logging::init("warn");
+            platform::proxy(cli::ProxyArgs::parse_from(argv))
+        }
+        "help" | "-h" | "--help" => {
+            println!("{}", cli::CTL_USAGE);
+            0
+        }
+        "-V" | "--version" => version(),
+        _ => blessh_server::main(command, argv).unwrap_or_else(|| {
+            eprintln!("{}", cli::no_such_command(command));
+            2
+        }),
     }
-    blessh_core::logging::init("warn");
-    let code = match first {
-        Some("scan") | Some("proxy") => match cli::Cmd::parse() {
-            cli::Cmd::Scan(a) => platform::scan(a),
-            cli::Cmd::Proxy(a) => platform::proxy(a),
-        },
+}
+
+fn version() -> i32 {
+    println!("blessh {}", blessh_core::VERSION);
+    0
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    let args = blessh_server::arguments(args);
+    let code = match args.first().map(String::as_str) {
+        Some("--ctl") => ctl(&args[1..]),
         None if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) => {
-            let e = std::process::Command::new(std::env::current_exe().unwrap_or("blessh".into()))
-                .arg("scan")
-                .exec();
-            eprintln!("blessh: cannot run blessh scan: {e}");
-            1
+            ctl(&["scan".to_owned()])
         }
-        None => pick::run(&[]),
-        Some("-h") | Some("--help") | Some("help") => {
+        Some("-h" | "--help") => {
+            default_sigpipe();
             println!("{}", cli::USAGE);
             0
         }
-        Some("-V") | Some("--version") => {
-            println!("blessh {}", blessh_core::VERSION);
-            0
+        Some("-V" | "--version") => {
+            default_sigpipe();
+            version()
         }
-        Some(_) if !cli::names_server(&args[1..]) => pick::run(&args[1..]),
-        Some(_) => {
-            let e = cli::exec_ssh(&args[1..], None);
+        _ if !cli::names_server(&args) => {
+            default_sigpipe();
+            pick::run(&args)
+        }
+        _ => {
+            let e = cli::exec_ssh(&args, None);
             eprintln!("blessh: cannot run ssh: {e}");
             1
         }

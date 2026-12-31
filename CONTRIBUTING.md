@@ -42,7 +42,7 @@ Check first that the problem is in the latest release: only the latest
 release is supported. A fix is made on the current code and comes with
 the next release; older releases get no fixes of their own.
 
-* `blessh --version` on both sides, and what `blessh server status`
+* `blessh --version` on both sides, and what `blesshctl status`
   prints on the server.
 * The hardware by model, the system and its version, the BlueZ version
   (`bluetoothctl --version`) and the kernel (`uname -r`).
