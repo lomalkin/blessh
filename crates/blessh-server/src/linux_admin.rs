@@ -14,8 +14,6 @@ use std::{
     time::Duration,
 };
 
-use clap::Parser;
-
 use crate::{
     linux::{Effective, Source},
     report::{check, info, Level},
@@ -33,11 +31,8 @@ const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
 const RADIOS_DOC: &str =
     "https://github.com/lomalkin/blessh/blob/main/docs/linux.md#bluetooth-blocked-at-start";
 
-#[derive(Parser, Debug)]
-struct Args {}
-
 pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
-    let _ = Args::parse_from(argv);
+    crate::no_options(cmd, argv);
     if !Path::new(UNIT_FILE).exists() {
         eprintln!(
             "blesshctl {cmd}: the server's systemd units are not installed; install the blessh package"

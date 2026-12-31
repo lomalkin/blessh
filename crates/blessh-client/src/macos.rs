@@ -86,10 +86,10 @@ fn scan_sync(args: &ScanArgs) -> Result<()> {
     let central = bluetooth()?;
     let mut printer = Printer::new(args.format);
     // A server is listed once its advertised name is known; those whose
-    // scan response never came are listed at the end with the name
-    // CoreBluetooth has cached.
+    // scan response never came are listed at the end without one: the name
+    // CoreBluetooth has cached can be an old one.
     let mut listed = HashSet::new();
-    let mut pending: Vec<(String, String, i64)> = Vec::new();
+    let mut pending: Vec<(String, i64)> = Vec::new();
     central.scan(args.duration(), None, |f| {
         if listed.contains(&f.id) || f.rssi == NO_RSSI {
             return false;
@@ -98,21 +98,17 @@ fn scan_sync(args: &ScanArgs) -> Result<()> {
             Some(n) => {
                 printer.row(&Row::new(n, rssi(f.rssi), &f.id));
                 listed.insert(f.id.clone());
-                pending.retain(|(id, _, _)| *id != f.id);
+                pending.retain(|(id, _)| *id != f.id);
             }
-            None if !pending.iter().any(|(id, _, _)| *id == f.id) => {
-                pending.push((
-                    f.id.clone(),
-                    f.name().unwrap_or_default().to_owned(),
-                    f.rssi,
-                ));
+            None if !pending.iter().any(|(id, _)| *id == f.id) => {
+                pending.push((f.id.clone(), f.rssi));
             }
             None => {}
         }
         false
     })?;
-    for (id, n, r) in pending {
-        printer.row(&Row::new(&n, rssi(r), &id));
+    for (id, r) in pending {
+        printer.row(&Row::new("", rssi(r), &id));
     }
     Ok(())
 }

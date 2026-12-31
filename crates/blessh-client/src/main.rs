@@ -121,6 +121,29 @@ fn version() -> i32 {
     0
 }
 
+/// Runs ssh over BLE to the server in ssh's arguments, to the first host of
+/// a jump (`-J`), or to the server the user picks. Returns the exit code when
+/// ssh was not started: ssh's own, 255, for arguments that cannot be used.
+fn connect(args: &[String]) -> i32 {
+    let (args, jump) = match cli::take_jump(args) {
+        Ok(taken) => taken,
+        Err(e) => {
+            eprintln!("blessh: {e}");
+            return 255;
+        }
+    };
+    let e = match jump {
+        Some(jump) => cli::exec_jump(&args, &jump),
+        None if !cli::names_server(&args) => {
+            default_sigpipe();
+            return pick::run(&args);
+        }
+        None => cli::exec_ssh(&args, None),
+    };
+    eprintln!("blessh: cannot run ssh: {e}");
+    1
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "macos")]
@@ -139,15 +162,7 @@ fn main() {
             default_sigpipe();
             version()
         }
-        _ if !cli::names_server(&args) => {
-            default_sigpipe();
-            pick::run(&args)
-        }
-        _ => {
-            let e = cli::exec_ssh(&args, None);
-            eprintln!("blessh: cannot run ssh: {e}");
-            1
-        }
+        _ => connect(&args),
     };
     std::process::exit(code);
 }

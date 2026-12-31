@@ -153,11 +153,19 @@ status` on the server. The user is chosen as ssh does
 `ssh_config`:
 
 ```
+# Keep this first in the file: without it ssh before 9.5 refuses every host.
+IgnoreUnknown ObscureKeystrokeTiming
+
 Host my-pi
     User alice
     ProxyCommand blesshctl proxy my-pi
     HostKeyAlias blessh-my-pi
+    ObscureKeystrokeTiming interval:100
 ```
+
+With the last line typing sends fewer of the packets that can hang small
+Raspberry Pi boards. If the file has an `IgnoreUnknown` already, see [the
+rhythm of typing](docs/client.md#the-rhythm-of-typing).
 
 With that entry `my-pi` is a host like any other for `ssh`, `scp`, `sftp`,
 `rsync` and `ssh-copy-id`:
@@ -184,7 +192,7 @@ curl --socks5-hostname localhost:1080 -O https://example.com/firmware.bin
 ```
 
 More of this kind, the board's network from the client (`-D`) and a jump
-through the board (`ssh -J`): [docs/client.md](docs/client.md#ports-and-proxies).
+through the board (`blessh -J`): [docs/client.md](docs/client.md#ports-and-proxies).
 
 More: [docs/client.md](docs/client.md).
 

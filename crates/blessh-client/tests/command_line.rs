@@ -77,6 +77,39 @@ fn every_word_after_blessh_is_a_server() {
 }
 
 #[test]
+fn a_jump_starts_blessh_for_its_first_host() {
+    let ssh = Ssh::new("jump");
+    let out = ssh.arguments(&["-J", "alice@b,c", "pi", "ls"]);
+    let expected = format!(
+        "ARG<-o>\nARG<ProxyCommand='{}' -J 'alice@b' -W '[%h]:%p' -- 'c'>\n\
+         ARG<-o>\nARG<Compression=yes>\nARG<-o>\nARG<ControlPath=none>\nARG<pi>\nARG<ls>\n",
+        env!("CARGO_BIN_EXE_blessh")
+    );
+    assert_eq!(out, expected);
+    // The first host is a server like any other, and `-W` is ssh's.
+    let out = ssh.arguments(&["-W", "[pi]:22", "--", "alice@b"]);
+    assert!(out.starts_with("ARG<-W>\nARG<[pi]:22>\n"), "{out}");
+    assert!(out.contains("--ctl proxy --gatt 'b'>"), "{out}");
+    assert!(out.ends_with("ARG<-->\nARG<alice@b>\n"), "{out}");
+    // Neither the list nor ssh is started for these.
+    for (args, says) in [
+        (&["-J", "b"][..], "no destination given"),
+        (&["-J", "b,", "pi"], "invalid jump host"),
+        (
+            &["-o", "ProxyCommand=nc %h %p", "pi"],
+            "ProxyCommand cannot",
+        ),
+        (&["-o", "ProxyCommand=nc %h %p"], "ProxyCommand cannot"),
+    ] {
+        let out = ssh.blessh(args);
+        assert_eq!(out.status.code(), Some(255), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains(says), "{args:?}: {error}");
+    }
+}
+
+#[test]
 fn ctl_counts_only_as_the_first_argument() {
     let ssh = Ssh::new("first");
     let out = ssh.arguments(&["-v", "--ctl", "status"]);
@@ -100,12 +133,30 @@ fn every_word_after_ctl_is_a_command() {
         let out = ssh.blessh(&["--ctl", help]);
         assert_eq!(String::from_utf8(out.stdout).unwrap(), usage, "{help}");
     }
+    for (command, says) in [
+        ("enable", "Set the server of this machine up and start it"),
+        ("disable", "Stop the server of this machine"),
+        ("status", "Show whether the server of this machine runs"),
+        ("scan", "List servers in range"),
+        ("proxy", "Connect to a server and relay the session"),
+    ] {
+        let out = ssh.blessh(&["--ctl", command, "--help"]);
+        assert!(out.status.success(), "{command}: {out:?}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(help.starts_with(says), "{command}: {help}");
+        assert!(
+            help.contains(&format!("Usage: blesshctl {command}")),
+            "{command}: {help}"
+        );
+    }
     for (args, says) in [
         (
             &["--ctl", "my-pi"][..],
             "to connect to a server: blessh my-pi",
         ),
         (&["--ctl", "server", "status"], "no such command: server"),
+        (&["--ctl", "restart"], "to restart the server: "),
+        (&["--ctl", "status", "now"], "unexpected argument 'now'"),
         (&["--ctl", "-v", "status"], "no such command: -v"),
         (&["--ctl", ""], "no such command"),
         (&["--ctl", "proxy"], "<SERVER>"),

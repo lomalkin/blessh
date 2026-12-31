@@ -2,7 +2,8 @@
 #   sudo systemctl restart blessh-server
 # `blesshctl status` shows what applies and where it comes from.
 # This file is created once and not changed by upgrades; the settings of
-# the installed version are in /usr/share/blessh/default.
+# the installed version are in /usr/share/blessh/default. A variable that is
+# empty has the default of the installed version.
 
 # The advertised name. Empty: the host name.
 BLESSH_NAME=
@@ -11,21 +12,21 @@ BLESSH_NAME=
 # Empty: hci0, or the first one.
 BLESSH_ADAPTER=
 
-# Sessions at a time.
-BLESSH_MAX_SESSIONS=4
+# Sessions at a time. Empty: 4.
+BLESSH_MAX_SESSIONS=
 
-# Offer the L2CAP channel (yes), or the GATT stream only (no).
-BLESSH_L2CAP=yes
+# Offer the L2CAP channel (yes), or the GATT stream only (no). Empty: yes.
+BLESSH_L2CAP=
 
 # Also show the server in the Bluetooth device lists of phones and
-# computers (yes or no).
-BLESSH_DISCOVERABLE=no
+# computers (yes or no). Empty: no.
+BLESSH_DISCOVERABLE=
 
 # Unblock Bluetooth when the server starts, if rfkill has it blocked
 # (yes or no). systemd runs this step as root before the server; the
 # server itself never changes the rfkill state. A block set on purpose,
-# by a desktop's Bluetooth switch for example, is lifted too.
-BLESSH_UNBLOCK_BLUETOOTH_ON_START=no
+# by a desktop's Bluetooth switch for example, is lifted too. Empty: no.
+BLESSH_UNBLOCK_BLUETOOTH_ON_START=
 
 # Other options of `blesshctl run --help`, as on a command line. An
 # option given here wins over its variable above.
