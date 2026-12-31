@@ -217,17 +217,7 @@ fn read_keys(buf: &mut [u8]) -> usize {
 /// The user ssh would log in as on `target` with these arguments: its own
 /// answer, which knows `~/.ssh/config`.
 fn ssh_user(args: &[String], target: &str) -> Option<String> {
-    let out = Command::new("ssh")
-        .arg("-G")
-        .args(cli::with_server(args, target))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| parse_ssh_user(&String::from_utf8_lossy(&out.stdout)))
-        .flatten()
+    parse_ssh_user(&cli::ssh_settings(&cli::with_server(args, target))?)
 }
 
 /// The `user` line of `ssh -G`.
