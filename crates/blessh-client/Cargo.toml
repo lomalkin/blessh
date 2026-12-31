@@ -37,7 +37,7 @@ blessh runs SSH over Bluetooth Low Energy, without pairing: the SSH host \
 key and login provide the security. As a client, `blessh` lists the \
 servers in range and runs the system ssh through the one chosen \
 (`blessh user@server` names it directly). As a server, it is off until \
-`blessh server enable`: an unprivileged daemon then registers a GATT \
+`blesshctl enable`: an unprivileged daemon then registers a GATT \
 service with BlueZ, listens on an L2CAP connection-oriented channel and \
 hands each session to a per-session `sshd -i` started by systemd socket \
 activation, with the system SSH server's configuration. The BlueZ \
@@ -52,6 +52,7 @@ maintainer-scripts = "../../packaging/linux/debian/"
 conf-files = ["/etc/blessh/sshd_config"]
 assets = [
     ["target/release/blessh", "usr/bin/", "755"],
+    ["../../packaging/linux/blesshctl", "usr/bin/", "755"],
     ["../../packaging/linux/eatt-off", "usr/lib/blessh/", "755"],
     ["../../packaging/linux/unblock-bluetooth", "usr/lib/blessh/", "755"],
     ["../../packaging/linux/sshd_config", "etc/blessh/sshd_config", "644"],

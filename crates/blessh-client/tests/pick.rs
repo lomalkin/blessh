@@ -4,7 +4,8 @@
 //! the user, the ssh command line, the terminal's restoration and the
 //! scanner's end can be checked without Bluetooth. The fake ssh answers
 //! `ssh -G` with the user FAKE_SSH_USER, as a `User` line in
-//! `~/.ssh/config` would, else with USER.
+//! `~/.ssh/config` would, else with USER, and with ssh's default for the
+//! rhythm of typing.
 
 use std::{
     fs,
@@ -29,9 +30,10 @@ exec sleep 600
 
 const SSH: &str = r#"#!/bin/sh
 if [ "$1" = "-G" ]; then
-    echo "$*" > "$FAKE_DIR/ssh-G"
+    case "$*" in *ProxyCommand=*) ;; *) echo "$*" > "$FAKE_DIR/ssh-G" ;; esac
     echo "hostname x"
     echo "user ${FAKE_SSH_USER:-$USER}"
+    echo "obscurekeystroketiming yes"
     exit 0
 fi
 for a in "$@"; do printf 'ARG<%s>\n' "$a"; done
@@ -235,11 +237,12 @@ fn connects_by_name_to_the_device_listed() {
         "{out}"
     );
     assert!(
-        out.contains("proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
+        out.contains(" --ctl proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
         "{out}"
     );
     assert!(out.contains("ARG<HostKeyAlias=blessh-garage-pi>"), "{out}");
     assert!(out.contains("ARG<ControlPath=none>"), "{out}");
+    assert!(out.contains("ARG<ObscureKeystrokeTiming="), "{out}");
     assert!(!out.contains("User="), "{out}");
     assert!(
         out.contains("TTY<icanon>") && out.contains("TTY<echo>"),
@@ -259,7 +262,7 @@ fn a_duplicate_name_is_reached_by_address() {
     assert_eq!(s.finish(), 0, "{}", s.output);
     let out = &s.output;
     assert!(out.contains("ARG<AA:AA:AA:AA:AA:03>"), "{out}");
-    assert!(out.contains("proxy 'AA:AA:AA:AA:AA:03'>"), "{out}");
+    assert!(out.contains(" --ctl proxy 'AA:AA:AA:AA:AA:03'>"), "{out}");
     assert!(out.contains("HostKeyAlias=blessh-aaaaaaaaaa03"), "{out}");
 }
 
@@ -293,7 +296,7 @@ fn asks_who_logs_in_and_names_that_user() {
         "{out}"
     );
     assert!(
-        out.contains("proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
+        out.contains(" --ctl proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
         "{out}"
     );
     assert!(out.contains("ARG<HostKeyAlias=blessh-garage-pi>"), "{out}");

@@ -9,8 +9,8 @@ Building, testing and releasing blessh. Repository conventions:
 ```
 crates/blessh-core     protocol code without I/O, shared by every platform
 crates/blessh-ble      Bluetooth layer: BlueZ (Linux) and CoreBluetooth (macOS)
-crates/blessh-server   the server as a library (`blessh server ...`)
-crates/blessh-client   the one program, blessh: client, and the server commands
+crates/blessh-server   the server as a library
+crates/blessh-client   the one program, blessh: client, and the commands of blesshctl
 packaging/linux        Debian package: systemd units, sshd_config, maintainer scripts,
                        the installer script
 packaging/macos        Info.plist, the sshd launchd job, tarball and signing
@@ -25,12 +25,15 @@ Details of each component: [architecture.md](architecture.md).
 
 ```
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
+tests/old-words.py                      # no command by its name from before 0.5.0
 cargo test                              # protocol, relay, client and server unit tests
 cargo build && tests/e2e-loopback.sh    # ssh ↔ simulated BLE ↔ sshd -i, no radio needed
 tests/e2e-vhci.sh                       # both transports over BlueZ with btvirt (root; testing.md)
 tests/docker/build-deb.sh               # the Debian package, in a Debian container, into dist/
 tests/docker/test-package.sh            # install, configuration checks and purge in a clean Debian
 tests/e2e-cycles.sh <server>            # many short sessions against a server nearby
+tests/release-scripts.sh                # the scripts of the release job, with stand-ins (Linux)
+tests/doc-links.py                      # links between the documents, and to them from the program
 ```
 
 `blessh-loopback` runs both ends of the GATT stream over a simulated link
@@ -57,25 +60,50 @@ tap (`brew tap-new --no-git <user>/local`) and install from there.
 
 ## Releases
 
-Set `version` in the workspace `Cargo.toml`, commit, then push a matching
-tag:
+| Branch or tag | What it is |
+|---|---|
+| `main` | the last release; it moves to the tag of the next one |
+| `dev` | where changes are merged; may describe what is not released yet |
+| `release/X.Y.Z` | made from `dev` for the tests before a release; only corrections go in |
+| `blessh-vX.Y.Z-rc.N` | release candidate N, a pre-release on GitHub |
+| `blessh-vX.Y.Z` | the release, on the commit of the candidate that passed the tests |
+
+Set `version` in the workspace `Cargo.toml` to X.Y.Z, commit, then tag a
+candidate, and when it has passed the tests, the same commit once more:
 
 ```
-git tag blessh-vX.Y.Z && git push origin blessh-vX.Y.Z
+git tag blessh-vX.Y.Z-rc.1 && git push origin blessh-vX.Y.Z-rc.1
+git tag blessh-vX.Y.Z blessh-vX.Y.Z-rc.1 && git push origin blessh-vX.Y.Z
 ```
 
-CI (`.github/workflows/blessh.yml`) builds the Debian packages and the
-macOS tarball, renders the installer script `install.sh` with the
-release's version and checksums (`packaging/linux/render-install.sh`;
-README links it as `releases/latest/download/install.sh`, so every
-release must carry it) and publishes a GitHub release with `SHA256SUMS`, the notes
-from `docs/releases/<tag>.md` if present and the commit subjects since the
-previous tag. Untagged CI builds are versioned `X.Y.Z~ciN`, which sorts
-before the `X.Y.Z` release. `blessh --version` prints the same and the
-commit, `blessh X.Y.Z~ciN (c7b971c)`: package builds pass the version to
-the compiler as `BLESSH_VERSION` (`ci/deb-version.sh`), CI passes the
-commit as `BLESSH_COMMIT`. A plain `cargo build` prints the workspace
-version and the commit of the work tree.
+For either tag CI (`.github/workflows/blessh.yml`) builds the Debian
+packages and the macOS tarball and publishes a GitHub release with them,
+the installer script `install.sh` for exactly this version, `SHA256SUMS`
+(`ci/release-files.sh`) and the notes: `docs/releases/blessh-vX.Y.Z.md` if
+present and the commit subjects since the last release
+(`ci/release-notes.sh`).
+
+* A release also puts its formula into the Homebrew tap, and becomes what
+  `releases/latest` leads to. `https://blessh.org/install.sh`, the address
+  in the README, runs `install.sh` from there, so every release must carry
+  it. A release tag on a commit without a candidate is refused.
+* A candidate is a pre-release: neither `releases/latest` nor the tap
+  offers it. To install it: its own `install.sh`; on a Mac its `blessh.rb`,
+  in a local tap (above).
+
+| Build | Version |
+|---|---|
+| of a branch or pull request | `X.Y.Z~ciN` |
+| candidate | `X.Y.Z~rcN` |
+| release | `X.Y.Z` |
+
+They sort in this order. GitHub allows no `~` in the names of files, so
+those of a candidate have a dot there (`blessh_X.Y.Z.rcN-1_arm64.deb`).
+`blessh --version` prints the version and the commit, `blessh X.Y.Z~ciN
+(c7b971c)`: package builds pass the version to the compiler as
+`BLESSH_VERSION` (`ci/deb-version.sh`), CI passes the commit as
+`BLESSH_COMMIT`. A plain `cargo build` prints the workspace version and the
+commit of the work tree.
 
 Repository secrets used by the release:
 
@@ -111,4 +139,5 @@ Without CI, `ci/local/build.sh blessh-vX.Y.Z` runs the same checks and
 builds the same Debian packages and `install.sh` in docker on any x86_64
 Linux host, and writes the release notes next to them; publish with `gh
 release create blessh-vX.Y.Z <out>/*.deb <out>/install.sh
-<out>/SHA256SUMS --title "blessh X.Y.Z" --notes-file <out>/notes.md`.
+<out>/SHA256SUMS --title "blessh X.Y.Z" --notes-file <out>/notes.md`,
+a candidate with `--prerelease`.

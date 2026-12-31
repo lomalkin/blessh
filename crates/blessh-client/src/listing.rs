@@ -1,4 +1,4 @@
-//! Rows of `blessh scan` and of the interactive list: one server each, as
+//! Rows of `blesshctl scan` and of the interactive list: one server each, as
 //! a person reads them or as a script parses them (docs/client.md, "Scan
 //! output").
 
@@ -6,7 +6,7 @@ use std::io::{IsTerminal, Write};
 
 use clap::ValueEnum;
 
-/// Output format of `blessh scan`.
+/// Output format of `blesshctl scan`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
     /// Columns for reading.
@@ -205,7 +205,7 @@ pub fn json(row: &Row) -> String {
     )
 }
 
-/// Prints the rows of `blessh scan`, each as soon as it is known; a row
+/// Prints the rows of `blesshctl scan`, each as soon as it is known; a row
 /// whose name an earlier one had says so.
 pub struct Printer {
     format: Format,

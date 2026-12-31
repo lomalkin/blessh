@@ -2,8 +2,8 @@
 
 The server and the client on Debian, Ubuntu and Raspberry Pi OS with
 BlueZ. Installation in short: [README](../README.md#installing). The
-macOS server: [macos-server.md](macos-server.md); the `blessh` command on
-every platform: [client.md](client.md).
+macOS server: [macos-server.md](macos-server.md); `blessh` and
+`blesshctl` on every platform: [client.md](client.md).
 
 ## Package
 
@@ -15,31 +15,31 @@ turned on. The installer script (README, "Installing") does the same as:
 ```
 sha256sum -c --ignore-missing SHA256SUMS
 sudo apt install ./blessh_<version>_arm64.deb
-blessh server enable
+blesshctl enable
 ```
 
-The package installs the program, the systemd units (off), the `_blessh`
-user (allowed only the BlueZ calls the daemon needs, through a D-Bus
-policy; created on every machine, like other packages' system users),
-`/etc/blessh/sshd_config` and, at the first installation, the settings
-file `/etc/default/blessh`. A first installation prints how to connect
-and how to turn the server on.
+The package installs `blessh` and `blesshctl`, the systemd units (off),
+the `_blessh` user (allowed only the BlueZ calls the daemon needs, through
+a D-Bus policy; created on every machine, like other packages' system
+users), `/etc/blessh/sshd_config` and, at the first installation, the
+settings file `/etc/default/blessh`. A first installation prints how to
+connect and how to turn the server on.
 
 The server needs OpenSSH's server, which the package only suggests, so
 that a machine used as a client does not get one: `sudo apt install
 openssh-server` (it turns on network SSH too; BLE does not need it:
-`sudo systemctl disable --now ssh`). `blessh server enable` refuses
+`sudo systemctl disable --now ssh`). `blesshctl enable` refuses
 without it and says so.
 
-`blessh server enable` (it asks for sudo) enables and starts
+`blesshctl enable` (it asks for sudo) enables and starts
 `blessh-session.socket` and `blessh-server.service`, then prints what
-`blessh server status` prints: a table of checks (BlueZ version, EATT on
+`blesshctl status` prints: a table of checks (BlueZ version, EATT on
 Bookworm, Bluetooth service and adapters, sshd configuration, the server, whether it shows in device lists; each OK, WARN,
 FAIL or NOTE with what to do), the name, the SSH host key fingerprint and
 the login policy BLE sessions get. The last two lines say how to connect,
-or why the server is not serving and the command that is next. `blessh
-server status` checks sshd's view of its configuration only as root (`sudo
-blessh server status`). The fingerprint alone:
+or why the server is not serving and the command that is next. `blesshctl
+status` checks sshd's view of its configuration only as root (`sudo
+blesshctl status`). The fingerprint alone:
 
 ```
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -56,19 +56,19 @@ systemctl restart blessh-server`:
 | Variable | Meaning |
 |---|---|
 | `BLESSH_NAME` | advertised name; empty: the static host name from `/etc/hostname`, which neither DHCP nor avahi's renames on mDNS conflicts change |
-| `BLESSH_ADAPTER` | Bluetooth adapter, for example `hci1`; empty: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot; the adapter's address (`AA:BB:CC:DD:EE:FF`, shown by `blessh server status`) can be given instead and stays |
+| `BLESSH_ADAPTER` | Bluetooth adapter, for example `hci1`; empty: `hci0`, or the first adapter by name when there is no `hci0`. The server uses one adapter. Names follow the order in which adapters appear, so on a machine with several the name of one can change after a reboot; the adapter's address (`AA:BB:CC:DD:EE:FF`, shown by `blesshctl status`) can be given instead and stays |
 | `BLESSH_MAX_SESSIONS` | sessions at a time over all transports (4; `MaxConnections` in `blessh-session.socket` must allow as many) |
 | `BLESSH_L2CAP` | `no` serves the GATT stream only |
 | `BLESSH_DISCOVERABLE` | `yes` also shows the server in the Bluetooth device lists of phones and computers (see below) |
 | `BLESSH_UNBLOCK_BLUETOOTH_ON_START` | `yes` lifts an rfkill block of Bluetooth when the server starts (see [Bluetooth blocked at start](#bluetooth-blocked-at-start)) |
-| `BLESSH_ARGS` | other options of `blessh server run --help`, as on a command line |
+| `BLESSH_ARGS` | other options of `blesshctl run --help`, as on a command line |
 
 Each of the first five is also an option of the server (`--name`,
 `--adapter`, `--max-sessions`, `--no-l2cap`, `--discoverable`). An option
 in `BLESSH_ARGS` wins over its variable; a file from 0.3.3 or earlier,
 which has only `BLESSH_ARGS`, works as before.
 
-`blessh server status` shows the settings that apply and where each
+`blesshctl status` shows the settings that apply and where each
 comes from, says which one is not valid, and notes a file that was
 changed after the server started.
 
@@ -129,14 +129,14 @@ sudo sshd -T -f /etc/blessh/sshd_config
 
 sshd passes over an `Include` that matches no file without a word, and
 would then run on its built-in defaults: passwords allowed, whatever the
-system's configuration says. blessh does not let that happen. When none
-of the `Include` lines in `/etc/blessh/sshd_config` matches a file, every
-BLE session is refused with a line in the journal, and `blessh server
-status` says `system's file not found`. This is the case on a system that
-keeps its SSH server's configuration somewhere else than
-`/etc/ssh/sshd_config`: put the right path into the `Include` line. A
-file without any `Include` is taken as the administrator's own
-configuration for BLE sessions and is used as it is.
+system's configuration says. blessh does not let that happen. When none of
+the `Include` lines in `/etc/blessh/sshd_config` matches a file, every BLE
+session is refused with a line in the journal, and `blesshctl status` says
+`system's file not found`. This is the case on a system that keeps its SSH
+server's configuration somewhere else than `/etc/ssh/sshd_config`: put the
+right path into the `Include` line. A file without any `Include` is taken
+as the administrator's own configuration for BLE sessions and is used as
+it is.
 
 ## Logs and audit
 
@@ -159,12 +159,18 @@ BLE logins are possible while `blessh-server.service` and
 
 ```
 sudo systemctl stop blessh-server   # until the next boot
-blessh server disable               # also at boot (asks for sudo)
-blessh server enable                # on again
+blesshctl disable                   # also at boot (asks for sudo)
+blesshctl enable                    # on again
 sudo apt purge blessh               # remove the client and the server
 ```
 
-Upgrades restart a server that is on, which ends the active BLE sessions.
+`stop`, `disable` and `purge` end the BLE sessions, also the one you type
+them in, and Bluetooth is no way in from then on: have another one.
+
+Upgrades restart a server that is on, which ends the active BLE sessions. In
+such a session upgrade with `apt` or the installation script, which finish the
+work all the same. `dpkg -i` ends with the session and leaves the package half
+configured; the server works, and `sudo dpkg --configure -a` completes it.
 
 ## Requirements
 
@@ -173,7 +179,7 @@ Upgrades restart a server that is on, which ends the active BLE sessions.
   used).
 * For the server, SSH host keys. Installing or first starting OpenSSH's
   server makes them; on a system where neither has happened sessions end
-  at once, and `sudo blessh server status` says `sshd host keys none`:
+  at once, and `sudo blesshctl status` says `sshd host keys none`:
   `sudo ssh-keygen -A` makes them.
 * A 64-bit system (`arm64`, `amd64`); 32-bit Raspberry Pi OS is not
   supported yet.
@@ -205,7 +211,7 @@ D-Bus activation if `bluetooth.service` is enabled.
 ## Bluetooth blocked at start
 
 The server never changes the rfkill state by itself: a block is often
-set on purpose. Blocked, it waits, and `blessh server status` and the
+set on purpose. Blocked, it waits, and `blesshctl status` and the
 journal say `sudo rfkill unblock bluetooth`.
 
 Raspberry Pi OS starts every radio blocked (`options rfkill
@@ -226,7 +232,7 @@ is 0) and the server is not on yet. It says so, with the way back: `sudo
 rfkill block bluetooth`. It cannot tell a block of the system's from one
 set by hand on such a system. Everywhere else, and when it upgrades a
 server that is on, it leaves the block alone, and its last lines give the
-command. `blessh server enable` never lifts a block.
+command. `blesshctl enable` never lifts a block.
 
 systemd-rfkill saves an unblock five seconds after it was made; a reboot
 before that loses it, and a power cut can lose it for longer, until the
@@ -234,7 +240,7 @@ file is on the disk. The script waits for both. After `rfkill unblock` by
 hand, wait ten seconds and run `sync` before you cut the power.
 
 The script ends with status 0 also when the server is not serving yet.
-After an installation that nobody watches, ask `blessh server status`: it
+After an installation that nobody watches, ask `blesshctl status`: it
 ends with 0 when a client can connect, else with 3.
 
 Where BLE is the way into the machine, `BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes`
@@ -255,7 +261,7 @@ with a weak power supply. Clients then do not find the server, or find
 it and cannot connect. The kernel log has `Bluetooth: hci0: command tx
 timeout` or `hardware error`.
 
-`blessh server status` asks the controller of the server's adapter for
+`blesshctl status` asks the controller of the server's adapter for
 its version, the one check that reaches the controller itself:
 
 ```
@@ -275,7 +281,7 @@ Status cannot tell that from an adapter somebody switched off, so the
 hint has both steps: `bluetoothctl power on` does not bring an adapter
 back after such a failure.
 
-`blessh server status` ends with status 0 when a client can connect, and
+`blesshctl status` ends with status 0 when a client can connect, and
 with 3 when the server is not serving, whatever the reason: it is not
 running, its adapter is off, blocked or missing, the controller does
 not answer, or sshd is missing or has no configuration it can use. A
@@ -353,7 +359,7 @@ pairing prompt. What follows depends on the BlueZ version:
 | 5.66 | Raspberry Pi OS (Debian 12) | the pairing attempt repeats about once a second and the link ends after about 26 seconds |
 
 The blessh server takes no part in this exchange: any BLE app on the phone
-that connects to the machine sees the same. `blessh server status` does not
+that connects to the machine sees the same. `blesshctl status` does not
 check for it. Android, Linux and macOS clients are not affected.
 
 Two settings stop it. Both change bluetoothd for the whole machine, so the

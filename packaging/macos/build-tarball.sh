@@ -12,6 +12,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+# A release candidate has its number in the name, where Homebrew reads the
+# version; with a dot, as GitHub allows no ~ in the name of a file.
+case ${BLESSH_VERSION:-} in *~rc*) ver=$(echo "$BLESSH_VERSION" | tr '~' .) ;; esac
 d=dist/blessh-$ver-macos
 targets=${BLESSH_TARGETS:-aarch64-apple-darwin x86_64-apple-darwin}
 bins=

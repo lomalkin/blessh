@@ -1,8 +1,8 @@
 # The blessh client
 
-`blessh` on Linux and macOS: how it connects, what it changes in ssh's
-behaviour, and what each platform adds. Installation:
-[README](../README.md#installing).
+`blessh` and `blesshctl` on Linux and macOS: how a session connects,
+what it changes in ssh's behaviour, and what each platform adds.
+Installation: [README](../README.md#installing).
 
 ## Usage
 
@@ -12,25 +12,35 @@ blessh alice@                      # the same, logging in as alice
 blessh alice@my-pi                 # by the advertised name
 blessh alice@AA:BB:CC:DD:EE:FF     # by Bluetooth address (Linux)
 blessh -p 22 -L 8080:localhost:80 alice@my-pi   # any ssh option or command
-blessh scan                        # servers in range, for scripts
+blesshctl scan                     # servers in range, for scripts
 ```
 
-`blessh` runs the system ssh with a ProxyCommand of `blessh proxy` and a
+`blessh` runs the system ssh with a ProxyCommand of `blesshctl proxy` and a
 HostKeyAlias (`blessh-<name>` or `blessh-<address>`), so the server's host
 key is pinned under that name in `~/.ssh/known_hosts`; on the first
-connection compare the fingerprint with the line `Host key` of `blessh
-server status` on the server. It also turns on ssh compression
-(`-o Compression=no` turns it off) and keeps out of ssh's shared
-connections ([below](#shared-connections-controlmaster)). The user is
+connection compare the fingerprint with the line `Host key` of `blesshctl
+status` on the server. It also turns on ssh compression
+(`-o Compression=no` turns it off), has ssh hide the rhythm of your typing
+with fewer packets ([below](#the-rhythm-of-typing)) and keeps out of its
+shared connections ([below](#shared-connections-controlmaster)). The user is
 ssh's choice: `user@`, `-l`, `User` in `~/.ssh/config` for the server's
-name, else the current user. To reach a host named `scan`, `proxy`,
-`server` or `help`, give a user (`alice@server`) or put `--` before it.
+name, else the current user.
+
+After `blessh` comes a server, `user@server`, or nothing for the list. What
+is not a session is a command of [`blesshctl`](#blesshctl), so a server can
+have the name of a command: `blessh scan` connects to one called `scan`.
+
+The prefix `blessh-` keeps these keys apart from the network's: the same
+name can mean one machine over Bluetooth and another over the network. If
+the key is already known from the network, ssh says so on the first
+connection (`This host key is known by the following other
+names/addresses`). That is as good as comparing the fingerprint.
 
 The same works from `ssh_config`:
 
 ```
 Host my-pi
-    ProxyCommand blessh proxy my-pi
+    ProxyCommand blesshctl proxy my-pi
     HostKeyAlias blessh-my-pi
 ```
 
@@ -38,14 +48,12 @@ With that entry the server is a host like any other for `scp`, `sftp`,
 `rsync` and `ssh-copy-id` (`scp notes.txt my-pi:`). Without it, name
 `blessh` as their ssh program: `scp -S blessh notes.txt alice@my-pi:`,
 `sftp -S blessh alice@my-pi`, `rsync -e blessh notes.txt alice@my-pi:`.
-`rsync -e blessh`, and git with `blessh` as its ssh command, need the
-`alice@` for a server that has one of the four names above.
 A megabyte takes from half a minute to a few minutes, depending on
 the two controllers; `rsync --partial` goes on where a broken transfer
 stopped.
 
 On Linux `BLESSH_ADAPTER` names the Bluetooth adapter to use, for example
-`BLESSH_ADAPTER=hci1 blessh`: for the list, for `blessh scan` and for the
+`BLESSH_ADAPTER=hci1 blessh`: for the list, for `blesshctl scan` and for the
 connection alike. It takes the adapter's address too
 (`BLESSH_ADAPTER=AA:BB:CC:DD:EE:FF`), which stays the same when the names
 change. Without it blessh takes `hci0`, or the first adapter by
@@ -53,7 +61,22 @@ name when there is no `hci0`. An adapter that is off is not replaced by
 another: blessh says why it is off and names the others.
 
 `BLESSH_PROXY_ARGS` passes options to the proxy, for example `--gatt`;
-`blessh proxy --help` lists them.
+`blesshctl proxy --help` lists them.
+
+### blesshctl
+
+| Command | |
+|---|---|
+| `blesshctl enable`, `disable`, `status` | the server of this machine: [linux.md](linux.md), [macos-server.md](macos-server.md) |
+| `blesshctl scan` | the servers in range, for scripts ([scan output](#scan-output)) |
+| `blesshctl proxy <server>` | connects and relays the session over stdin and stdout: the ProxyCommand of `ssh_config` |
+| `blesshctl run`, `blesshctl session` | what the system's services start: the server, and on Linux the helper of each session ([architecture.md](architecture.md#components)) |
+
+`blesshctl <command> --help` lists the options of a command. `blesshctl` is
+a script that runs `blessh --ctl`; as the first argument `--ctl` does the
+same without the script. The ProxyCommand that `blessh` gives ssh, and the
+services, call the program itself that way: `ps` and `ssh -v` show
+`blessh --ctl proxy` and `blessh --ctl run`.
 
 ### Receive MTU
 
@@ -95,7 +118,7 @@ blessh -S ~/.ssh/ble-%C -O exit alice@my-pi                  # ends them all
 Take a path that no network connection uses. `-O` without `-S` finds
 nothing to control.
 
-With `ProxyCommand blessh proxy` in `ssh_config` it is ssh that is started,
+With `ProxyCommand blesshctl proxy` in `ssh_config` it is ssh that is started,
 and your `ControlPath` applies. If a board has one entry for the network and
 one for Bluetooth, give the latter a path of its own, above any `Host *`
 that sets one:
@@ -103,10 +126,38 @@ that sets one:
 ```
 Host my-pi-ble
     HostName my-pi
-    ProxyCommand blessh proxy %h
+    ProxyCommand blesshctl proxy %h
     HostKeyAlias blessh-my-pi
     ControlPath ~/.ssh/ble-%C
 ```
+
+### The rhythm of typing
+
+ssh from OpenSSH 9.5 on hides when you press a key: in a session with a
+terminal it sends a packet every 20 ms while you type and for one to three
+seconds after, and the server answers each. Over Bluetooth that fills a
+slow link, so that typing lags, and small packets both ways can hang the
+controller of small Raspberry Pi boards ([known limits](#known-limits)).
+`blessh` therefore gives such an ssh `-o ObscureKeystrokeTiming=interval:100`,
+a packet every 100 ms. The rhythm stays hidden; what you type shows up to
+about 0.1 s later.
+
+Your own choice counts instead, on the command line or in ssh's
+configuration:
+
+```
+blessh -o ObscureKeystrokeTiming=no alice@my-pi    # nothing hidden, the quickest echo
+blessh -o ObscureKeystrokeTiming=yes alice@my-pi   # ssh's default, 20 ms
+```
+
+Only a `yes` in the configuration cannot be told from ssh's default; give it
+on the command line.
+
+With `ProxyCommand blesshctl proxy` in `ssh_config`, add the line
+`ObscureKeystrokeTiming interval:100` to the entry if `ssh -V` says 9.5 or
+later. An older ssh does not hide the rhythm, and with that line in the file
+it refuses to connect to any host. `scp`, `sftp`, `rsync` and commands
+without a terminal do not need it.
 
 ## Lost links
 
@@ -173,7 +224,7 @@ Tip: the user can be given at once, for example: blessh pi@garage-pi
   as four bars (`####` without a UTF-8 locale); colours only on a terminal
   and without `NO_COLOR`.
 * On macOS the column after the signal is the start of CoreBluetooth's
-  device identifier; `blessh scan` prints it whole.
+  device identifier; `blesshctl scan` prints it whole.
 * ssh options and a command given without a server apply to the server
   chosen: `blessh alice@ uptime`, `blessh -l alice`, `blessh -L
   8080:localhost:80`.
@@ -181,20 +232,20 @@ Tip: the user can be given at once, for example: blessh pi@garage-pi
   entries are those of the name; a server whose name another row has, or
   whose name is not a valid server name, is reached by its address (on
   macOS its identifier) instead, and its host key is pinned under that.
-  The proxy goes straight to the device chosen (`blessh proxy --device`)
+  The proxy goes straight to the device chosen (`blesshctl proxy --device`)
   and refuses it if its INFO names another server by then.
 * While macOS asks for the Bluetooth permission, a line says so, and
   another one when it is granted; the list then fills as usual.
 
 The list's own process keeps the terminal and runs ssh; a child `blessh
-scan --format tsv --timeout 0` scans, so on macOS ssh keeps the
+--ctl scan --format tsv --timeout 0` scans, so on macOS ssh keeps the
 terminal's privacy permissions (files in Documents, for example) while
 the scan has blessh's Bluetooth permission. Without a terminal, `blessh`
-alone is `blessh scan`.
+alone is `blesshctl scan`.
 
 ## Scan output
 
-`blessh scan` prints a row per server as soon as its advertised name and
+`blesshctl scan` prints a row per server as soon as its advertised name and
 signal strength are known, each server once; servers whose name never
 came are printed at the end without one. `--timeout` sets the seconds to
 scan (10 by default); `--timeout 0` scans until the process is stopped or
@@ -213,7 +264,7 @@ The fields, in every format:
 |---|---|
 | `name` | the advertised name, empty if unknown; control characters and backslashes as `\xHH`, since anyone in range can advertise any name |
 | `rssi` | signal strength in dBm, an integer |
-| `id` | Bluetooth address (Linux) or CoreBluetooth identifier in lower case (macOS): what `blessh` and `blessh proxy` accept as the server |
+| `id` | Bluetooth address (Linux) or CoreBluetooth identifier in lower case (macOS): what `blessh` and `blesshctl proxy` accept as the server |
 
 Fields may be added after `id` in later versions; a reader ignores those
 it does not know. Errors and notes go to stderr.
@@ -241,7 +292,7 @@ that name, or fails; it connects to no other one:
 blessh: no blessh server named "my-pi" found
   in range: attic, cellar
   in range, name not heard: AA:BB:CC:00:00:03 (try again, or connect by address)
-  on my-pi, `blessh server status` says whether it is serving
+  on my-pi, `blesshctl status` says whether it is serving
 ```
 
 ## Transports and fallback
@@ -282,12 +333,20 @@ What to expect of Bluetooth and of this release, on either side, and what
 to do.
 
 * **The Bluetooth controller of small Raspberry Pi boards can hang.** Seen
-  on the Pi Zero 2 W and the Pi 3 B+, mostly under load. The board is then
-  not found, or connections to it time out, and `blessh server status` on
-  the board says `Controller  does not answer`, or that the adapter is off.
+  on the Pi Zero 2 W and the Pi 3 B+. The terminal stands still, the board is
+  not found or connections to it time out, and `blesshctl status` on the
+  board says `Controller  does not answer`, or that the adapter is off.
   Reboot the board; if Bluetooth was the only way in, switch its power off
   and on. More:
   [a controller that does not answer](linux.md#a-controller-that-does-not-answer).
+
+  On the Zero 2 W it was traced to the kernel's serial driver, which can lose
+  bytes when packets go both ways at once. The packets with which ssh hides
+  [the rhythm of your typing](#the-rhythm-of-typing) bring it out: with ssh's
+  default each of 16 sessions of 15 minutes of typing to a Zero 2 W broke,
+  with the setting `blessh` uses one of 16, with
+  `-o ObscureKeystrokeTiming=no` none of 16. Pastes and transfers can still
+  hang the controller.
 * **The Intel Wireless 7265 can stop carrying data** while everything shows
   it as working. Switch the adapter off and on, or use another one
   ([hardware.md](hardware.md#what-to-know-about-the-devices)).
@@ -318,12 +377,18 @@ to do.
 
 Finding a server, and `ssh_config`:
 
+* A server that was renamed, a board whose card was written anew for
+  example, can first appear under its old name on Linux: bluetoothd keeps
+  the last name of every address and shows it until it hears the new one.
+  Scan again, or connect by the address. A wrong session does not come of
+  it: `blessh <old name>` refuses a server that says it has another name.
 * The list does not show a server this machine is connected to already,
   nor one whose controller does not advertise while another client is
   connected; `blessh <name>` still reaches the first.
-* On Linux the list and `blessh scan` show what bluetoothd knows. A
-  server it has not heard since its link dropped is missing until it
-  advertises again, and after an earlier connection the name shown may be
+* On Linux the list and `blesshctl scan` show what bluetoothd knows. A
+  server you had a session with can be missing for as long as you keep
+  looking: wait a minute before the next look, or connect by its name, which
+  works at once. After an earlier connection the name shown may be
   the server's Bluetooth device name instead of the one it advertises.
 * A server name that is also a `Host` in `~/.ssh/config` gets that
   entry's settings over BLE too.
@@ -372,7 +437,7 @@ and says when Bluetooth is allowed; without an answer it reports "macOS
 has not decided whether this program may use Bluetooth". macOS keys the permission to the program's signature: a build
 signed ad hoc asks again after an upgrade.
 
-macOS shows no Bluetooth addresses: `blessh scan` lists CoreBluetooth's
+macOS shows no Bluetooth addresses: `blesshctl scan` lists CoreBluetooth's
 device identifiers instead, and `blessh user@<name>` selects by advertised
 name. The client remembers which device had each server name
 (`~/.cache/blessh/devices`): when it has not heard the server for 5

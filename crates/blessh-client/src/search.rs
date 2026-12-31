@@ -149,7 +149,7 @@ impl Search {
             ));
         }
         msg.push_str(&format!(
-            "\n  on {}, `blessh server status` says whether it is serving",
+            "\n  on {}, `blesshctl status` says whether it is serving",
             printable(&self.wanted)
         ));
         msg
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn the_error_tells_who_is_in_range() {
         let mut s = Search::new("my-pi");
-        let advice = "\n  on my-pi, `blessh server status` says whether it is serving";
+        let advice = "\n  on my-pi, `blesshctl status` says whether it is serving";
         assert_eq!(
             s.not_found(),
             format!("no blessh server named \"my-pi\" found{advice}")

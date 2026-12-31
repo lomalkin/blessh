@@ -215,9 +215,8 @@ async fn probe(
     }
 }
 
-/// Finds the server: by address or name, or the first one heard when
-/// nothing is searched for; None when the time is over. With `list`, prints
-/// every server instead, once its name and signal strength are known
+/// Finds the server: by address or name; None when the time is over. With
+/// `list`, prints every server instead, once its name and signal strength are known
 /// (servers whose name never came at the end).
 ///
 /// The name is the one bluetoothd has for the device, which it does not say
@@ -340,12 +339,10 @@ async fn find(
             }
             // An alias somebody gave the device counts as its name.
             let name = target.filter(|t| name::same(t, &alias)).unwrap_or(&name);
-            let found = match search.as_deref_mut() {
-                Some(s) => s.hears(&addr.to_string(), Some(name), false) || target_addr,
-                None => true,
-            };
-            if found {
-                return Ok(Some(dev));
+            if let Some(s) = search.as_deref_mut() {
+                if s.hears(&addr.to_string(), Some(name), false) || target_addr {
+                    return Ok(Some(dev));
+                }
             }
         }
     }
@@ -677,14 +674,13 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
     let local = adapter.address().await?;
     let hci = blessh_ble::hci::index(adapter.name());
     let device = args.device.as_deref();
-    let mut search = device.or(args.target.as_deref()).map(Search::new);
+    let mut search = Search::new(device.unwrap_or(&args.target));
     // Only scanning uses this time up, not a server that was the wrong one.
     let mut left = Duration::from_secs(args.scan_timeout);
     loop {
         let start = tokio::time::Instant::now();
-        let Some(dev) = find(&adapter, search.as_mut(), left, None).await? else {
-            let none = "no blessh server found".to_owned();
-            return Err(search.map_or(none, |s| s.not_found()).into());
+        let Some(dev) = find(&adapter, Some(&mut search), left, None).await? else {
+            return Err(search.not_found().into());
         };
         left = left.saturating_sub(start.elapsed());
         let e = match on_device(local, hci, &dev, &args).await {
@@ -693,13 +689,13 @@ async fn proxy_async(args: ProxyArgs) -> Result<i32> {
         };
         // A device that was found by name and is another server: the scan
         // goes on without it.
-        match (&mut search, e.downcast::<OtherServer>()) {
-            (Some(s), Ok(other)) if device.is_none() => {
+        match e.downcast::<OtherServer>() {
+            Ok(other) if device.is_none() => {
                 debug!("{other}; scanning on");
-                s.is_other(&other.id, &other.name);
+                search.is_other(&other.id, &other.name);
             }
-            (_, Ok(other)) => return Err(other),
-            (_, Err(e)) => return Err(e),
+            Ok(other) => return Err(other),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -742,7 +738,7 @@ async fn session(
     foreign: bool,
 ) -> Result<i32> {
     let addr = dev.address();
-    let wanted = wanted_name(args.target.as_deref());
+    let wanted = wanted_name(&args.target);
     let bluez_name = dev.name().await.ok().flatten().unwrap_or_default();
     if args.gatt {
         // INFO first, over a link of this client: towards a server without
@@ -947,11 +943,7 @@ async fn bluetoothd_session(
         }
     };
     let channels = info.as_deref().unwrap_or_default();
-    check_name(
-        channels,
-        &addr.to_string(),
-        wanted_name(args.target.as_deref()),
-    )?;
+    check_name(channels, &addr.to_string(), wanted_name(&args.target))?;
     let usable = transports(channels, gatt_only)?;
     if let Some(version) = usable.l2cap {
         let peer_type = dev.address_type().await?;

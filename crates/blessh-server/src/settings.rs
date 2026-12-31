@@ -2,7 +2,7 @@
 //! settings"): one variable per common option. systemd passes them to the
 //! server from `/etc/default/blessh`; the server takes them where no flag
 //! on its command line (the options in `BLESSH_ARGS`) says otherwise.
-//! `blessh server status` reads the same file to show what applies.
+//! `blesshctl status` reads the same file to show what applies.
 
 use blessh_core::name;
 

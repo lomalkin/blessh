@@ -14,7 +14,7 @@ ExecStartPre=+/usr/lib/blessh/eatt-off
 # As root ("+"): lifts an rfkill block of Bluetooth, only when
 # BLESSH_UNBLOCK_BLUETOOTH_ON_START=yes.
 ExecStartPre=+/usr/lib/blessh/unblock-bluetooth
-ExecStart=/usr/bin/blessh server run $BLESSH_ARGS
+ExecStart=/usr/bin/blessh --ctl run $BLESSH_ARGS
 User=_blessh
 Group=_blessh
 SupplementaryGroups=bluetooth
