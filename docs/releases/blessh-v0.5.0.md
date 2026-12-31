@@ -59,6 +59,10 @@ What to do after the upgrade:
 * On Linux a session ends when the kernel closed its Bluetooth channel after a
   damaged packet, on the client and on the server. It used to stand still and
   keep a processor busy; on the server it also kept one of the four places.
+* Lock files in a shared temporary directory are only taken from their own user.
+  Where `XDG_RUNTIME_DIR` is not set, another user of the same computer could
+  put a link there, and blessh emptied the file it led to, unless the kernel
+  prevented it, as current ones do by default.
 * Clearer messages when the adapter is off, the link cannot be set up or is
   lost, or no server has the name.
 
