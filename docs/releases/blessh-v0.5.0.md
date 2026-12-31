@@ -49,6 +49,11 @@ What to do after the upgrade:
   `~/.ssh/config` it could join a connection over the network without a
   word, and hang when that network was gone. Sharing is still possible when
   you ask for it: "Shared connections" in `docs/client.md`.
+* **`blessh -J my-pi admin@192.168.1.1` goes over Bluetooth to `my-pi`** and from
+  there on with ssh: a login, through the board, on a machine that has no
+  Bluetooth. Before, `-J` left Bluetooth without a word and ssh connected to
+  `my-pi` over the network. `blessh -o ProxyCommand=…`, which did the same, is
+  refused. See "A jump through the board" in `docs/client.md`.
 * On a Mac the line before the session shows the present name of a renamed
   server, not the one macOS remembers.
 * On Linux a session ends when the kernel closed its Bluetooth channel after a
