@@ -240,7 +240,8 @@ The macOS server reaches the system's sshd through a launchd job that
 listens on 127.0.0.1 port 22022. So any program on that Mac can connect to
 it and try logins, also when Remote Login is off. Nothing outside the Mac
 can. The job starts at most 42 sshd at a time, as Apple's does for Remote
-Login; before 0.5.0 it had no limit. `blesshctl disable` removes it.
+Login; before 0.5.0 it had no limit. A program that holds all 42 keeps logins
+over Bluetooth out for as long. `blesshctl disable` removes the job.
 
 ## Verification
 
