@@ -72,6 +72,9 @@ another: blessh says why it is off and names the others.
 | `blesshctl proxy <server>` | connects and relays the session over stdin and stdout: the ProxyCommand of `ssh_config` |
 | `blesshctl run`, `blesshctl session` | what the system's services start: the server, and on Linux the helper of each session ([architecture.md](architecture.md#components)) |
 
+What scripts may rely on, and what may change:
+[compatibility.md](compatibility.md#what-scripts-may-rely-on).
+
 `blesshctl <command> --help` lists the options of a command. `blesshctl` is
 a script that runs `blessh --ctl`; as the first argument `--ctl` does the
 same without the script. The ProxyCommand that `blessh` gives ssh, and the

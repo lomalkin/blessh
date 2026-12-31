@@ -128,16 +128,48 @@ extended". In detail:
   (v1 receivers reject them) and, on a channel, what follows the header and
   the options of the hello and the reply.
 
+## What scripts may rely on
+
+These stay as they are from blessh 0.5.0 on; more may be added:
+
+* **Commands:** `blesshctl enable`, `disable`, `status`, `scan` and
+  `proxy <server>`.
+* **`blesshctl status`** ends with 0 when it finds nothing that keeps clients
+  out, else with 3. On Linux ask as root: without root sshd's configuration
+  and host keys are not checked. On a Mac 0 says that the server runs and its
+  sshd job is there, and nothing about Bluetooth.
+* **`blesshctl scan`** with `--format tsv` or `json` gives `name`, `rssi` and
+  `id` for each server ([scan output](client.md#scan-output)); in `tsv` new
+  fields come after them. `--timeout` is in seconds, 0 for no end. It ends
+  with 0 also when it heard no server.
+* **Host keys** are pinned as `blessh-<name>`, or as `blessh-` and the
+  address in lower case without colons.
+* **Settings:** `BLESSH_ADAPTER` for the client on Linux; for the server on
+  Linux the variables in `/etc/default/blessh` and the options that
+  [linux.md](linux.md#server-settings) names for `BLESSH_ARGS`; on a Mac
+  `/etc/blessh/name`; on both `/etc/blessh/sshd_config`.
+* **systemd units:** `blessh-server` and `blessh-session@…`, for `systemctl`
+  and `journalctl`.
+* **In a session** the variable `BLESSH` is `1`, unless the administrator
+  changed that.
+* **Installing:** `https://blessh.org/install.sh`, with and without
+  `--server`.
+
+Do not parse anything else: messages and logs, the table of `status`, the
+human form of `scan`, the line `blessh: my-pi …: l2cap, …`. `blesshctl run`,
+`blesshctl session` and `blessh --ctl` are for blessh itself. Defaults may
+change.
+
 ## Not part of the contract
 
 Server-internal details may change freely: the session socket and its
-preamble, daemon options, unit names, log format, window sizes, MTUs,
-timeouts, the session limit. The numbers that protocol.md gives a meaning
-between the two sides are part of it: 23 and 64 bytes for a receive MTU,
-the first four channels, the largest options and probe, the 10 and 30
-seconds a server gives the handshake of a channel, the 3 seconds within which
-a client expects its reply, the second for which a server may hold the echo of
-the probe back, the 2 seconds a server leaves the close to the
-client, and the 30 seconds after which a link without a channel may be
+preamble, server options and unit names not listed above, log format, window
+sizes, MTUs, timeouts, the session limit. The numbers that protocol.md gives
+a meaning between the two sides are part of it: 23 and 64 bytes for a
+receive MTU, the first four channels, the largest options and probe, the 10
+and 30 seconds a server gives the handshake of a channel, the 3 seconds
+within which a client expects its reply, the second for which a server may
+hold the echo of the probe back, the 2 seconds a server leaves the close to
+the client, and the 30 seconds after which a link without a channel may be
 disconnected; a server that is not short of links may be more patient, not
 less.
