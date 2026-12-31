@@ -1,4 +1,4 @@
-//! `blessh server enable|disable|status` on Linux: the blessh package
+//! `blesshctl enable|disable|status` on Linux: the blessh package
 //! installs the systemd units turned off; `enable` turns them on, and
 //! `status` checks what the server depends on (BlueZ, the adapter, sshd)
 //! and shows what it serves (docs/linux.md).
@@ -31,7 +31,7 @@ const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const MAIN_CONF: &str = "/etc/bluetooth/main.conf";
 const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
 const RADIOS_DOC: &str =
-    "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#bluetooth-blocked-at-start";
+    "https://github.com/lomalkin/blessh/blob/main/docs/linux.md#bluetooth-blocked-at-start";
 
 #[derive(Parser, Debug)]
 struct Args {}
@@ -40,7 +40,7 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
     let _ = Args::parse_from(argv);
     if !Path::new(UNIT_FILE).exists() {
         eprintln!(
-            "blessh server: the server's systemd units are not installed; install the blessh package"
+            "blesshctl {cmd}: the server's systemd units are not installed; install the blessh package"
         );
         return 1;
     }
@@ -59,10 +59,10 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
 
 /// Why `enable` refuses without sshd, and what to do.
 pub const NO_SSHD: &str = "\
-blessh server: the server needs OpenSSH's server, which is not installed.
+blesshctl enable: the server needs OpenSSH's server, which is not installed.
   Install it with the system's package manager (the package is openssh-server
   on most systems). Where that turns on network SSH too: BLE does not need it.
-  Then: blessh server enable
+  Then: blesshctl enable
 ";
 
 fn is_root() -> bool {
@@ -70,15 +70,15 @@ fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-/// Runs `blessh server <cmd>` again through sudo unless root; Some(code)
+/// Runs the command again through sudo unless root; Some(code)
 /// if it could not.
 fn as_root(cmd: &str) -> Option<i32> {
     if is_root() {
         return None;
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/bin/blessh".into());
-    let e = Command::new("sudo").arg(exe).args(["server", cmd]).exec();
-    eprintln!("blessh server: cannot run sudo: {e}");
+    let e = Command::new("sudo").arg(exe).args(["--ctl", cmd]).exec();
+    eprintln!("blesshctl {cmd}: cannot run sudo: {e}");
     Some(1)
 }
 
@@ -91,7 +91,7 @@ fn systemctl(verb: &[&str]) -> i32 {
         }
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
-            eprintln!("blessh server: cannot run systemctl: {e}");
+            eprintln!("blesshctl: cannot run systemctl: {e}");
             1
         }
     }
@@ -127,7 +127,7 @@ fn stop(what: impl Into<String>, command: &'static str) -> Option<Stop> {
     })
 }
 
-const STATUS: &str = "blessh server status";
+const STATUS: &str = "blesshctl status";
 const RESTART: &str = "sudo systemctl restart blessh-server";
 
 /// BlueZ's version as (major, minor), from `bluetoothctl --version`
@@ -533,7 +533,7 @@ fn check_sshd() -> (Option<Stop>, Option<String>) {
             "sshd configuration",
             "not checked",
             Level::Note,
-            "needs root: sudo blessh server status",
+            "needs root: sudo blesshctl status",
         );
         return (None, None);
     }
@@ -586,9 +586,9 @@ fn check_units(adapter_ok: bool) -> (Option<Stop>, Option<Stop>) {
             "Server",
             "running, not at boot",
             Level::Note,
-            "blessh server enable",
+            "blesshctl enable",
         ),
-        _ => check("Server", "off", Level::Note, "blessh server enable"),
+        _ => check("Server", "off", Level::Note, "blesshctl enable"),
     }
     if active && !sockets {
         check(
@@ -609,7 +609,7 @@ fn not_on(enabled: bool, active: bool, booted: bool) -> Option<Stop> {
     if active {
         None
     } else if !enabled {
-        stop("the server is off. To turn it on", "blessh server enable")
+        stop("the server is off. To turn it on", "blesshctl enable")
     } else if !booted {
         let what = "systemd is not running here. The server starts at the next boot; then";
         stop(what, STATUS)
@@ -959,7 +959,7 @@ mod tests {
         assert_eq!(not_on(true, false, true), None);
         assert_eq!(
             command(not_on(false, false, true)),
-            Some("blessh server enable")
+            Some("blesshctl enable")
         );
         assert_eq!(command(not_on(true, false, false)), Some(STATUS));
         assert_eq!(not_running("active", true), None);

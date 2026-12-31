@@ -3,7 +3,7 @@
 //! (docs/client.md, "Choosing a server").
 //!
 //! This process keeps the terminal and execs ssh, as `blessh user@server`
-//! does; a child `blessh scan --format tsv --timeout 0` scans. On macOS
+//! does; a child `blessh --ctl scan --format tsv --timeout 0` scans. On macOS
 //! that leaves ssh with the terminal's privacy permissions: the scanner
 //! runs itself again as its own responsible process for Bluetooth, which a
 //! process that execs ssh must not do.
@@ -48,7 +48,7 @@ const ID_WIDTH: Option<usize> = Some(8);
 #[cfg(not(target_os = "macos"))]
 const ID_WIDTH: Option<usize> = None;
 
-/// Program run instead of `blessh scan` (tests).
+/// Program run as the scanner instead of blessh (tests).
 const SCANNER_ENV: &str = "BLESSH_SCANNER";
 
 /// The terminal's settings before the list, restored on every way out.
@@ -164,7 +164,7 @@ fn spawn_scanner() -> io::Result<Child> {
         None => std::env::current_exe()?,
     };
     let child = Command::new(program)
-        .args(["scan", "--format", "tsv", "--timeout", "0"])
+        .args(["--ctl", "scan", "--format", "tsv", "--timeout", "0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -217,17 +217,7 @@ fn read_keys(buf: &mut [u8]) -> usize {
 /// The user ssh would log in as on `target` with these arguments: its own
 /// answer, which knows `~/.ssh/config`.
 fn ssh_user(args: &[String], target: &str) -> Option<String> {
-    let out = Command::new("ssh")
-        .arg("-G")
-        .args(cli::with_server(args, target))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| parse_ssh_user(&String::from_utf8_lossy(&out.stdout)))
-        .flatten()
+    parse_ssh_user(&cli::ssh_settings(&cli::with_server(args, target))?)
 }
 
 /// The `user` line of `ssh -G`.

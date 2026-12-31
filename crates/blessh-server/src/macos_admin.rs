@@ -1,4 +1,4 @@
-//! `blessh server enable|disable|status` on macOS (docs/macos-server.md).
+//! `blesshctl enable|disable|status` on macOS (docs/macos-server.md).
 //!
 //! The server runs as a Homebrew service (`brew services`, LaunchAgent
 //! sh.brew.blessh, homebrew.mxcl.blessh before Homebrew 5) in the user's
@@ -22,7 +22,10 @@ use std::{
 use blessh_ble::corebluetooth::{self, Permission};
 use clap::Parser;
 
-use crate::macos::{server_name, NAME_FILE, SSHD_PORT};
+use crate::{
+    macos::{server_name, valid, NAME_FILE, SSHD_PORT},
+    macos_service::{self, LABELS},
+};
 
 pub(crate) const DAEMON_PLIST: &str = "/Library/LaunchDaemons/org.blessh.sshd.plist";
 const DAEMON_LABEL: &str = "org.blessh.sshd";
@@ -30,29 +33,7 @@ const SSHD_CONFIG: &str = "/etc/blessh/sshd_config";
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const PLIST_TEMPLATE: &str = include_str!("../../../packaging/macos/org.blessh.sshd.plist");
 const SSHD_CONFIG_TEXT: &str = include_str!("../../../packaging/macos/sshd_config");
-/// The sshd configuration of the 0.1 tarball, replaced when unchanged.
-const OLD_SSHD_CONFIG_TEXT: &str = "\
-# sshd configuration for SSH sessions over Bluetooth LE on macOS.
-#
-# Each BLE session gets its own `sshd -i -f /etc/blessh/sshd_config` from
-# the org.blessh.session launchd job. All settings, including the host
-# keys, come from /etc/ssh/sshd_config, included below; Remote Login does
-# not have to be on. Settings placed above the Include apply to BLE
-# sessions only, for example:
-#AllowGroups blessh
-# BLE sessions reach sshd over a loopback TCP connection, so sshd logs them
-# as coming from 127.0.0.1 and `Match Address 127.0.0.1` blocks in the
-# system configuration apply to them.
-
-Include /etc/ssh/sshd_config
-";
-/// The Homebrew formula and the labels its service has had.
 const FORMULA: &str = "blessh";
-const SERVICE_LABELS: [&str; 2] = ["sh.brew.blessh", "homebrew.mxcl.blessh"];
-/// What the 0.1 release tarball installed.
-const OLD_DAEMON: &str = "/Library/LaunchDaemons/org.blessh.session.plist";
-const OLD_AGENT: &str = "Library/LaunchAgents/org.blessh.server.plist";
-const OLD_CLIENT: &str = "/usr/local/bin/blessh";
 /// How long the Bluetooth permission prompt may wait for an answer.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -64,7 +45,7 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
     // SAFETY: no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!(
-            "blessh server {cmd}: run it without sudo, as the user whose session serves \
+            "blesshctl {cmd}: run it without sudo, as the user whose session serves \
              Bluetooth; it asks for sudo itself when it has to"
         );
         return 2;
@@ -83,7 +64,7 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
         }
         Ok(()) => status(),
         Err(e) => {
-            eprintln!("blessh server {cmd}: {e}");
+            eprintln!("blesshctl {cmd}: {e}");
             1
         }
     }
@@ -109,19 +90,15 @@ fn enable() -> Result<(), String> {
         );
     }
     check_bluetooth()?;
-    remove_old_agent();
-    if Path::new(OLD_CLIENT).exists() {
-        println!("Note: {OLD_CLIENT} is an older blessh; remove it with: sudo rm {OLD_CLIENT}");
-    }
 
     let plist = PLIST_TEMPLATE.replace("@PORT@", &SSHD_PORT.to_string());
     let installed = std::fs::read_to_string(DAEMON_PLIST).ok();
-    let up_to_date = installed.as_deref() == Some(plist.as_str())
+    let up_to_date = installed
+        .as_deref()
+        .is_some_and(|i| without_comment(i) == without_comment(&plist))
         && daemon_loaded()
         && Path::new(SSHD_CONFIG).exists()
-        && !old_config()
-        && Path::new(HOST_KEY).exists()
-        && !Path::new(OLD_DAEMON).exists();
+        && Path::new(HOST_KEY).exists();
     if !up_to_date {
         if installed.is_none() && port_taken() {
             return Err(format!(
@@ -131,6 +108,19 @@ fn enable() -> Result<(), String> {
         install_daemon(&plist)?;
     }
 
+    // Homebrew leaves the file of a service that runs as it is.
+    for label in LABELS {
+        match macos_service::renew(&macos_service::agents(), label) {
+            Ok(None) => {}
+            Ok(Some(f)) => println!("Brought {} up to date.", f.display()),
+            Err(e) => println!("Note: the service's file was left as it is: {e}"),
+        }
+    }
+    // On a running service `brew services start` only advises a restart,
+    // which cuts off whoever types it over Bluetooth.
+    if let Some(Some(_)) = service_pid() {
+        return Ok(());
+    }
     println!("Starting the server with Homebrew:");
     if !Command::new(&brew)
         .args(["services", "start", FORMULA])
@@ -154,13 +144,11 @@ fn disable() -> Result<(), String> {
                 .status();
         }
     }
-    remove_old_agent();
-    if Path::new(DAEMON_PLIST).exists() || Path::new(OLD_DAEMON).exists() {
+    if Path::new(DAEMON_PLIST).exists() {
         println!("Removing the sshd job {DAEMON_LABEL} (sudo):");
         sudo_script(&format!(
             "launchctl bootout system/{DAEMON_LABEL} 2>/dev/null || true\n\
-             rm -f {DAEMON_PLIST}\n{}",
-            OLD_DAEMON_REMOVAL
+             rm -f {DAEMON_PLIST}\n"
         ))?;
     }
     println!("/etc/blessh (sshd_config, name) was kept; remove it with: sudo rm -r /etc/blessh");
@@ -177,7 +165,7 @@ fn status() -> i32 {
                 "Bluetooth",
                 "not decided yet",
                 Level::Note,
-                "blessh server enable asks",
+                "blesshctl enable asks",
             ),
             Permission::Denied => check(
                 "Bluetooth",
@@ -194,11 +182,37 @@ fn status() -> i32 {
                 Level::Fail,
                 &format!("brew services info {FORMULA}"),
             ),
-            None => check("Server", "off", Level::Note, "blessh server enable"),
+            None => check("Server", "off", Level::Note, "blesshctl enable"),
         }
     } else {
         for line in logged_out_checks(starts_at_login()) {
             println!("{line}");
+        }
+    }
+    let mut left_alone = None;
+    for label in LABELS {
+        match macos_service::outdated(&macos_service::agents(), label) {
+            Ok(None) => {}
+            // The server writes it when it starts.
+            Ok(Some(_)) => check(
+                "Service file",
+                "of another version",
+                Level::Note,
+                "blesshctl enable brings it up to date",
+            ),
+            Err(e) => {
+                check("Service file", "left as it is", Level::Note, "see Service");
+                left_alone = Some(e);
+            }
+        }
+        let line = macos_service::line(&macos_service::agents(), label);
+        if let Some(o) = macos_service::dropped(&line, valid) {
+            check(
+                "Service options",
+                "none used",
+                Level::Note,
+                &format!("not valid: {o}"),
+            );
         }
     }
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
@@ -219,6 +233,9 @@ fn status() -> i32 {
     }
     if let Some(fp) = crate::report::fingerprint(HOST_KEY) {
         info("Host key", &format!("{fp} (same as Remote Login)"));
+    }
+    if let Some(why) = &left_alone {
+        info("Service", why);
     }
     info("Override", SSHD_CONFIG);
     if let Some(prefix) = brew().and_then(|b| b.parent()?.parent().map(Path::to_path_buf)) {
@@ -294,12 +311,10 @@ fn logged_in() -> bool {
 
 /// Whether the Homebrew service is set up to start at the user's login.
 fn starts_at_login() -> bool {
-    std::env::var_os("HOME").is_some_and(|home| {
-        SERVICE_LABELS.iter().any(|label| {
-            Path::new(&home)
-                .join(format!("Library/LaunchAgents/{label}.plist"))
-                .exists()
-        })
+    LABELS.iter().any(|label| {
+        macos_service::agents()
+            .join(format!("{label}.plist"))
+            .exists()
     })
 }
 
@@ -315,15 +330,10 @@ fn sshd_job_check(installed: bool, server_set_up: bool) -> String {
             "sshd job",
             "not installed",
             Level::Fail,
-            "sessions are refused; blessh server enable",
+            "sessions are refused; blesshctl enable",
         )
     } else {
-        check_line(
-            "sshd job",
-            "not installed",
-            Level::Note,
-            "blessh server enable",
-        )
+        check_line("sshd job", "not installed", Level::Note, "blesshctl enable")
     }
 }
 
@@ -349,7 +359,7 @@ fn logged_out_checks(starts_at_login: bool) -> [String; 2] {
                 "Server",
                 "off",
                 Level::Note,
-                "log in on the Mac, then blessh server enable",
+                "log in on the Mac, then blesshctl enable",
             )
         },
     ]
@@ -377,7 +387,7 @@ fn service_loaded() -> bool {
 
 /// The Homebrew service: None when not loaded, Some(pid) when loaded.
 fn service_pid() -> Option<Option<u32>> {
-    SERVICE_LABELS.iter().find_map(|label| {
+    LABELS.iter().find_map(|label| {
         let out = Command::new("launchctl")
             .args(["print", &format!("gui/{}/{label}", uid())])
             .output()
@@ -394,43 +404,19 @@ fn service_pid() -> Option<Option<u32>> {
     })
 }
 
-/// Whether the sshd configuration is the 0.1 tarball's, never edited.
-fn old_config() -> bool {
-    std::fs::read_to_string(SSHD_CONFIG).is_ok_and(|c| c == OLD_SSHD_CONFIG_TEXT)
+/// The sshd job's file without its comment, which does not make it another
+/// job: replacing the file takes sudo.
+fn without_comment(plist: &str) -> String {
+    match (plist.find("<!--"), plist.find("-->")) {
+        (Some(from), Some(to)) if from < to => [&plist[..from], &plist[to..]].concat(),
+        _ => plist.to_owned(),
+    }
 }
 
 fn port_taken() -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, SSHD_PORT));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
 }
-
-/// The 0.1 tarball's LaunchAgent, in the user's own domain.
-fn remove_old_agent() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let agent = Path::new(&home).join(OLD_AGENT);
-    if agent.exists() {
-        let _ = run_quiet(
-            Command::new("launchctl")
-                .args(["bootout", &format!("gui/{}/org.blessh.server", uid())]),
-        );
-        let _ = std::fs::remove_file(&agent);
-        println!(
-            "Removed the server of an older blessh ({}).",
-            agent.display()
-        );
-    }
-}
-
-/// Removes the root parts of the 0.1 tarball.
-const OLD_DAEMON_REMOVAL: &str = "\
-if [ -e /Library/LaunchDaemons/org.blessh.session.plist ]; then
-    launchctl bootout system/org.blessh.session 2>/dev/null || true
-    rm -f /Library/LaunchDaemons/org.blessh.session.plist /var/run/blessh-session.sock
-    rm -rf /usr/local/libexec/blessh
-fi
-";
 
 fn install_daemon(plist: &str) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("blessh-enable-{}", std::process::id()));
@@ -451,7 +437,6 @@ fn install_daemon(plist: &str) -> Result<(), String> {
          install -d -m 0755 /etc/blessh\n\
          [ -e {SSHD_CONFIG} ] || install -m 0644 {d}/sshd_config {SSHD_CONFIG}\n\
          ssh-keygen -A > /dev/null\n\
-         {OLD_DAEMON_REMOVAL}\
          install -o root -g wheel -m 0644 {d}/plist {DAEMON_PLIST}\n\
          launchctl bootout system/{DAEMON_LABEL} 2>/dev/null || true\n\
          for i in 1 2 3 4 5 6 7 8 9 10; do\n\
@@ -460,16 +445,6 @@ fn install_daemon(plist: &str) -> Result<(), String> {
          done\n\
          launchctl bootstrap system {DAEMON_PLIST}\n"
     );
-    // An unedited configuration of the 0.1 tarball is replaced; any other
-    // existing one is the administrator's and stays.
-    let script = if old_config() {
-        script.replace(
-            &format!("[ -e {SSHD_CONFIG} ] ||"),
-            &format!("rm -f {SSHD_CONFIG}; [ -e {SSHD_CONFIG} ] ||"),
-        )
-    } else {
-        script
-    };
     let result = sudo_script(&script);
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -499,6 +474,18 @@ mod tests {
         assert!(server.contains("stopped") && server.contains("FAIL"));
         let [_, server] = logged_out_checks(false);
         assert!(server.contains("off") && server.contains("NOTE"));
+    }
+
+    #[test]
+    fn another_comment_does_not_make_another_job() {
+        let old = PLIST_TEMPLATE.replace("installed by", "of an older version, installed by");
+        assert_ne!(old, PLIST_TEMPLATE);
+        assert_eq!(without_comment(&old), without_comment(PLIST_TEMPLATE));
+        assert_ne!(
+            without_comment(&PLIST_TEMPLATE.replace("127.0.0.1", "0.0.0.0")),
+            without_comment(PLIST_TEMPLATE)
+        );
+        assert!(without_comment(PLIST_TEMPLATE).contains("<string>/usr/sbin/sshd</string>"));
     }
 
     #[test]

@@ -1,5 +1,8 @@
 name: blessh
 
+# Pushes to main and release/* get no run: what comes to release/X.Y.Z was
+# tested on dev or in its pull request, a tag there builds and tests the
+# commit once more, and main only moves to a commit with a release tag.
 on:
   push:
     branches:
@@ -46,6 +49,8 @@ jobs:
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: No command by its old name
+        run: tests/old-words.py
       - name: Formatting
         run: cargo fmt --check
       - name: Clippy
@@ -57,6 +62,10 @@ jobs:
           mkdir -p /run/sshd
           cargo build
           tests/e2e-loopback.sh target/debug/blessh-loopback
+      - name: Scripts of the release job
+        run: tests/release-scripts.sh
+      - name: Links in the documentation
+        run: tests/doc-links.py
 
   # Licences, sources, duplicate crates and RustSec advisories (deny.toml);
   # the fuzz crate has its own lock file.
@@ -231,53 +240,59 @@ jobs:
             dist/homebrew/*.rb
 
   # A tag blessh-vX.Y.Z publishes a GitHub release with the packages,
-  # SHA256SUMS and the commit subjects since the previous blessh tag, then
-  # commits the Homebrew formula to the tap when the secret
-  # HOMEBREW_TAP_DEPLOY_KEY (a deploy key of the tap with write access)
-  # is set.
+  # SHA256SUMS, the notes and the commits since the last release. A tag
+  # blessh-vX.Y.Z-rc.N, a release candidate, publishes the same as a
+  # pre-release, which releases/latest and the Homebrew tap never offer; its
+  # formula is attached instead (docs/development.md, "Releases").
   release:
     if: github.ref_type == 'tag'
     needs: [test, deps, fuzz-smoke, deb, package, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      TAP: lomalkin/homebrew-tap
-      HAS_TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      # A release cannot be taken back: a tag on a commit that was no
+      # candidate is taken for a mistake.
+      - name: The commit was a candidate
+        if: ${{ !contains(github.ref_name, '-rc.') }}
+        run: |
+          git tag --points-at HEAD --list "$GITHUB_REF_NAME-rc.*" | grep . ||
+              { echo "no tag $GITHUB_REF_NAME-rc.N on this commit"; exit 1; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: blessh-*
           merge-multiple: true
           path: dist
-      - name: Checksums and notes
+      - name: Files and notes
         run: |
-          mv dist/homebrew homebrew
-          packaging/linux/render-install.sh dist > install.sh
-          mv install.sh dist/
-          cd dist
-          sha256sum *.deb *.tar.gz install.sh > SHA256SUMS
-          cat SHA256SUMS
-          cd ..
-          prev=$(git describe --tags --match 'blessh-v*' --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
-          # docs/releases/<tag>.md, if present, comes first: what users
-          # must know when upgrading. The commit list starts at the
-          # previous release; the first release has none.
-          {
-            [ ! -f "docs/releases/$GITHUB_REF_NAME.md" ] || cat "docs/releases/$GITHUB_REF_NAME.md"
-            if [ -n "$prev" ]; then
-              printf '\n**Commits**\n\n'
-              git log --no-merges --format='- %s' "$prev..$GITHUB_REF_NAME"
-            fi
-          } > notes.md
+          ci/release-files.sh dist "$GITHUB_REF_NAME"
+          ci/release-notes.sh "$GITHUB_REF_NAME" > notes.md
           cat notes.md
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "blessh ${GITHUB_REF_NAME#blessh-v}" --notes-file notes.md
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "blessh ${GITHUB_REF_NAME#blessh-v}" \
+              --notes-file notes.md --prerelease=${{ contains(github.ref_name, '-rc.') }}
+
+  # Commits the formula of a release to the Homebrew tap when the secret
+  # HOMEBREW_TAP_DEPLOY_KEY (a deploy key of the tap with write access) is
+  # set. A job of its own: when it fails, it can be run again alone.
+  tap:
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-rc.')
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      TAP: lomalkin/homebrew-tap
+      HAS_TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: blessh-macos
+          path: dist
       - name: Update the Homebrew tap
         if: env.HAS_TAP_KEY == 'true'
         env:
@@ -289,7 +304,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone "git@github.com:$TAP.git" tap
           mkdir -p tap/Formula
-          cp homebrew/*.rb tap/Formula/
+          cp dist/homebrew/*.rb tap/Formula/
           cd tap
           git add Formula
           git -c user.name="blessh release" -c user.email="noreply@github.com" \

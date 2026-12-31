@@ -122,13 +122,13 @@ EOF
     if [ -n "$server" ]; then
         unblock_bluetooth
         say "turning the server on"
-        $sudo /usr/bin/blessh server enable
+        $sudo /usr/bin/blessh --ctl enable
         # Kept also if the board loses its power now.
         sync
     else
         say "done; connect with: blessh"
         systemctl -q is-enabled blessh-server.service 2> /dev/null ||
-            say "to serve this machine as well: blessh server enable"
+            say "to serve this machine as well: blesshctl enable"
     fi
 }
 

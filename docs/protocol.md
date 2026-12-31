@@ -118,7 +118,7 @@ Checking an implementation: the test vectors below, for
 [INFO](#reading-info), the [handshake](#channel-handshake), the
 [choice of the channel](#test-vectors-for-the-choice) and
 [BleStream](#test-vectors); against the implementation
-in this repository, `blessh server run` and `blessh proxy` on Linux or
+in this repository, `blesshctl run` and `blesshctl proxy` on Linux or
 macOS, and `blessh-loopback` for the GATT stream without a radio
 ([testing.md](testing.md)).
 

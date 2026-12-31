@@ -1,66 +1,80 @@
-//! Command line of `blessh`, shared by every platform.
+//! Command line of `blessh` and `blesshctl`, shared by every platform.
 //!
 //! ```text
 //! blessh [ssh options] [user@]server [command]   run ssh over BLE
-//! blessh scan [options]                          list servers in range
-//! blessh proxy [options] <server>                relay stdin/stdout (ProxyCommand)
-//! blessh server <command>                        the server (crate blessh-server)
+//! blesshctl <command> [options]                  the same as blessh --ctl <command>
 //! ```
 //!
-//! The first form is the usual one: `server` is the name a server
-//! advertises or its Bluetooth address, and the rest is passed to the
-//! system ssh together with a ProxyCommand that runs `blessh proxy`.
+//! `server` is the name a server advertises or its Bluetooth address, and
+//! the rest is passed to the system ssh together with a ProxyCommand that
+//! runs this program with `--ctl proxy`.
 
 use std::{
     future::Future,
     os::unix::process::CommandExt,
-    process::Command,
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use blessh_core::versions::{self, Speaks};
-use clap::{Args, Parser};
+use clap::{builder::NonEmptyStringValueParser, Parser};
 
 use crate::listing::Format;
 
 pub const USAGE: &str = "\
 Usage: blessh [ssh options] [user@]server [command]
        blessh [ssh options] [user@]
-       blessh scan [options]
-       blessh proxy [options] <server>
-       blessh server enable|disable|status|run
 
 Runs the system ssh over Bluetooth Low Energy: `server` is the name a
 blessh server advertises or its Bluetooth address (AA:BB:CC:DD:EE:FF).
 Everything else is passed to ssh, together with a ProxyCommand that runs
-`blessh proxy`, a HostKeyAlias for the server's host key, Compression=yes
-and ControlPath=none; the last three can be set on the command line.
+`blesshctl proxy`, a HostKeyAlias for the server's host key, Compression=yes
+and ControlPath=none; the last three can be set on the command line. An
+ssh that hides the rhythm of typing is told to do it with fewer packets,
+unless ObscureKeystrokeTiming is set there or in ssh's configuration.
 
 Without a server, blessh lists the servers in range on a terminal and
 connects to the one whose key you press (1-9, then a-z); 0, q or Esc
-quits. Without a terminal, `blessh` alone is `blessh scan`.
+quits. Without a terminal, `blessh` alone is `blesshctl scan`.
 
 Environment: BLESSH_ADAPTER names the Bluetooth adapter to use (Linux, by
-name, for example hci1, or by address); BLESSH_PROXY_ARGS adds options to `blessh proxy` (for
-example `--gatt`).
+name, for example hci1, or by address); BLESSH_PROXY_ARGS adds options to
+`blesshctl proxy` (for example `--gatt`).
 
-`blessh server` serves this machine over BLE; `blessh server --help` says
-how. To reach a host named scan, proxy, server or help, give a user
-(`user@server`) or put `--` before it.
+`blesshctl` turns the server of this machine on and off and has the
+commands for scripts; `blesshctl --help` lists them.";
 
-`blessh scan --help` and `blessh proxy --help` list their options.";
+/// `run` and `session` are for the system's services and not listed.
+pub const CTL_USAGE: &str = "\
+Usage: blesshctl <command> [options]
 
-#[derive(Parser, Debug)]
-#[command(name = "blessh", version = blessh_core::VERSION, disable_help_subcommand = true)]
-pub enum Cmd {
-    /// List servers in range.
-    Scan(ScanArgs),
-    /// Connect to a server and relay the session over stdin/stdout
-    /// (OpenSSH ProxyCommand).
-    Proxy(ProxyArgs),
+The server of this machine:
+  enable    set the server up and start it, now and at every boot or login
+  disable   stop the server and undo what enable set up
+  status    show whether the server runs and under which name
+
+For scripts and ssh_config:
+  scan      list the servers in range
+  proxy     connect to a server and relay the session (ssh's ProxyCommand)
+
+`blesshctl <command> --help` lists the options of a command. `blesshctl` is
+short for `blessh --ctl`.
+
+To connect to a server: `blessh [user@]server`.";
+
+/// What `blesshctl` says to a word that is none of its commands: most
+/// likely the name of a server.
+pub fn no_such_command(word: &str) -> String {
+    let mut msg = format!("blesshctl: no such command: {word} (blesshctl --help lists them)");
+    if !word.is_empty() && !word.starts_with('-') {
+        msg.push_str(&format!("\n  to connect to a server: blessh {word}"));
+    }
+    msg
 }
 
-#[derive(Args, Debug, Clone)]
+/// List servers in range.
+#[derive(Parser, Debug, Clone)]
+#[command(name = "blessh", version = blessh_core::VERSION)]
 pub struct ScanArgs {
     /// Bluetooth adapter to use, by name or address (Linux); BLESSH_ADAPTER
     /// sets it too.
@@ -84,14 +98,18 @@ impl ScanArgs {
     }
 }
 
-#[derive(Args, Debug, Clone)]
+/// Connect to a server and relay the session over stdin/stdout
+/// (OpenSSH ProxyCommand).
+#[derive(Parser, Debug, Clone)]
+#[command(name = "blessh", version = blessh_core::VERSION)]
 pub struct ProxyArgs {
-    /// Server address (AA:BB:CC:DD:EE:FF) or advertised name; omit to use
-    /// the first server found.
-    pub target: Option<String>,
+    /// The server: its advertised name, its address (AA:BB:CC:DD:EE:FF) or,
+    /// on macOS, its CoreBluetooth identifier.
+    #[arg(value_name = "SERVER", value_parser = NonEmptyStringValueParser::new())]
+    pub target: String,
     /// Connect to this device (address, or CoreBluetooth identifier on
     /// macOS) without looking for the server by name, and check that the
-    /// server's INFO names it `target`.
+    /// server's INFO names it SERVER.
     #[arg(long, value_name = "ID")]
     pub device: Option<String>,
     /// Bluetooth adapter to use, by name or address (Linux); BLESSH_ADAPTER
@@ -217,8 +235,8 @@ fn is_identifier(target: &str) -> bool {
 }
 
 /// The name the server must have: the target, unless that is a device.
-pub fn wanted_name(target: Option<&str>) -> Option<&str> {
-    target.filter(|t| !is_address(t) && !is_identifier(t))
+pub fn wanted_name(target: &str) -> Option<&str> {
+    Some(target).filter(|t| !is_address(t) && !is_identifier(t))
 }
 
 /// Name under which ssh stores the server's host key: the advertised name
@@ -336,6 +354,41 @@ pub fn names_user(args: &[String]) -> bool {
     false
 }
 
+/// How ssh hides the rhythm of typing in blessh's sessions. By default it
+/// sends a packet every 20 ms, and the server answers each: that fills a slow
+/// link, and packets both ways at once can hang the Bluetooth controller of
+/// small Raspberry Pi boards.
+const KEYSTROKE_TIMING: &str = "interval:100";
+
+/// What ssh makes of these arguments and its configuration files, as
+/// `ssh -G` prints it.
+pub fn ssh_settings(args: &[String]) -> Option<String> {
+    let out = Command::new("ssh")
+        .arg("-G")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The option for KEYSTROKE_TIMING, by ssh's `settings`: only for an ssh
+/// that knows it (OpenSSH 9.5; an older one would end with an error) and has
+/// its default there. A `yes` that the user wrote looks like the default.
+fn keystroke_option(settings: &str) -> Vec<String> {
+    if settings.lines().any(|l| l == "obscurekeystroketiming yes") {
+        vec![
+            "-o".into(),
+            format!("ObscureKeystrokeTiming={KEYSTROKE_TIMING}"),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The options blessh gives ssh, to go after the user's own in `args`.
 fn own_options(args: &[String], target: &str, proxy: &str) -> Vec<String> {
     let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
@@ -370,7 +423,7 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
     };
     let extra = std::env::var("BLESSH_PROXY_ARGS").unwrap_or_default();
     let proxy = format!(
-        "{} proxy {}{}",
+        "{} --ctl proxy {}{}",
         shell_quote(&exe),
         if extra.is_empty() {
             String::new()
@@ -382,7 +435,11 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
             None => shell_quote(&target),
         }
     );
-    let own = own_options(args, &target, &proxy);
+    let mut own = own_options(args, &target, &proxy);
+    // Asked with blessh's options: with a ProxyCommand ssh looks up no name.
+    if let Some(settings) = ssh_arguments(args, own.clone()).and_then(|a| ssh_settings(&a)) {
+        own.extend(keystroke_option(&settings));
+    }
     let mut cmd = Command::new("ssh");
     cmd.args(ssh_arguments(args, own).unwrap_or_else(|| args.to_vec()));
     cmd.exec()
@@ -394,33 +451,34 @@ mod tests {
 
     #[test]
     fn the_receive_mtu_is_one_number() {
-        #[derive(Debug, Parser)]
-        struct Proxy {
-            #[command(flatten)]
-            args: ProxyArgs,
-        }
-        let parse = |v: &str| Proxy::try_parse_from(["proxy", "pi", "--l2cap-mtu", v]);
-        let default = Proxy::try_parse_from(["proxy", "pi"]).unwrap();
-        assert_eq!(default.args.l2cap_mtu, 1024);
-        assert_eq!(parse("64").unwrap().args.l2cap_mtu, 64);
+        let parse = |v: &str| ProxyArgs::try_parse_from(["proxy", "pi", "--l2cap-mtu", v]);
+        let default = ProxyArgs::try_parse_from(["proxy", "pi"]).unwrap();
+        assert_eq!(default.l2cap_mtu, 1024);
+        assert_eq!(parse("64").unwrap().l2cap_mtu, 64);
         for bad in ["22", "0", "1024,64", "big"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
+    fn the_proxy_needs_a_server() {
+        for none in [&["proxy"][..], &["proxy", ""], &["proxy", "--gatt"]] {
+            assert!(ProxyArgs::try_parse_from(none).is_err(), "{none:?}");
+        }
+    }
+
+    #[test]
     fn a_name_is_wanted_unless_a_device_is_given() {
         for name in ["my-pi", "my-pi.", "deadbeef", "a-b-c-d-e"] {
-            assert_eq!(wanted_name(Some(name)), Some(name));
+            assert_eq!(wanted_name(name), Some(name));
         }
         for device in [
             "AA:BB:CC:dd:ee:ff",
             "5bf49971-fdc4-b2cd-b17c-4da2874bd0c2",
             "5BF49971-FDC4-B2CD-B17C-4DA2874BD0C2",
         ] {
-            assert_eq!(wanted_name(Some(device)), None);
+            assert_eq!(wanted_name(device), None);
         }
-        assert_eq!(wanted_name(None), None);
     }
 
     #[test]
@@ -485,13 +543,13 @@ mod tests {
     fn a_control_path_of_the_command_line_comes_before_none() {
         let run = |args: &[&str]| {
             let args = v(args);
-            ssh_arguments(&args, own_options(&args, "pi", "blessh proxy pi")).unwrap()
+            ssh_arguments(&args, own_options(&args, "pi", "relay pi")).unwrap()
         };
         assert_eq!(
             run(&["pi", "ls"]),
             v(&[
                 "-o",
-                "ProxyCommand=blessh proxy pi",
+                "ProxyCommand=relay pi",
                 "-o",
                 "HostKeyAlias=blessh-pi",
                 "-o",
@@ -512,6 +570,23 @@ mod tests {
             let out = run(&[given, &["--", "pi"]].concat());
             assert_eq!(out[..given.len()], v(given));
             assert_eq!(out[out.len() - 3..], v(&["ControlPath=none", "--", "pi"]));
+        }
+    }
+
+    #[test]
+    fn the_rhythm_of_typing_is_left_to_the_user_and_to_an_older_ssh() {
+        let given = format!("ObscureKeystrokeTiming={KEYSTROKE_TIMING}");
+        assert_eq!(
+            keystroke_option("user pi\nobscurekeystroketiming yes\nport 22\n"),
+            v(&["-o", &given])
+        );
+        for settings in [
+            "",
+            "user pi\nport 22\n",
+            "obscurekeystroketiming no\n",
+            "obscurekeystroketiming 50\n",
+        ] {
+            assert!(keystroke_option(settings).is_empty(), "{settings:?}");
         }
     }
 
@@ -559,6 +634,14 @@ mod tests {
         // The value of another option is not `-l`.
         assert!(!names_user(&v(&["-i", "-l"])));
         assert!(!names_user(&v(&["-o", "UserKnownHostsFile=x"])));
+    }
+
+    #[test]
+    fn a_word_that_is_no_command_is_taken_for_a_server() {
+        assert!(no_such_command("my-pi").ends_with("\n  to connect to a server: blessh my-pi"));
+        for word in ["", "--gatt"] {
+            assert!(!no_such_command(word).contains("to connect"), "{word:?}");
+        }
     }
 
     #[test]

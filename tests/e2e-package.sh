@@ -53,7 +53,7 @@ sh "$T/install.sh" > "$T/install.log" 2>&1; rc=$?
 [ $rc = 0 ] && installed
 check "installer installs the client" $?
 tr -d '\r' < "$T/install.log" > "$T/install.txt"
-grep -q '^  Serve     blessh server enable' "$T/install.txt" && grep -q 'sudo apt install openssh-server' "$T/install.txt"
+grep -q '^  Serve     blesshctl enable ' "$T/install.txt" && grep -q 'sudo apt install openssh-server' "$T/install.txt"
 check "first installation prints how to connect and serve" $?
 ! sed -n '/^blessh .*: SSH over Bluetooth LE$/,/Docs/p' "$T/install.txt" | grep -q '.\{81\}'
 check "its lines fit in 80 columns" $?
@@ -63,20 +63,20 @@ check "its lines fit in 80 columns" $?
 check "the server stays off" $?
 getent passwd _blessh > /dev/null
 check "installation creates the _blessh user" $?
-blessh server enable > "$T/out" 2>&1; rc=$?
+blesshctl enable > "$T/out" 2>&1; rc=$?
 [ $rc != 0 ] && grep -q 'the package is openssh-server' "$T/out"
 check "enable without sshd says what to install" $?
 
 apt-get install -y --no-install-recommends openssh-server > "$T/sshd.log" 2>&1 || { cat "$T/sshd.log"; exit 1; }
-blessh server run --version > /dev/null
+blesshctl run --version > /dev/null
 check "server runs" $?
-blessh server session --version > /dev/null
+blesshctl session --version > /dev/null
 check "session helper runs" $?
 [ "$(grep -c '^Format:' /usr/share/doc/blessh/copyright)" = 1 ] &&
     grep -q '^License: AFL-2.1 or GPL-2+$' /usr/share/doc/blessh/copyright &&
     grep -q 'Academic Free License' /usr/share/doc/blessh/LICENSE.dbus
 check "the package states the licence of the D-Bus library built in" $?
-blessh server status > "$T/status" 2>&1
+blesshctl status > "$T/status" 2>&1
 fp=$(ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')
 grep -q "^  Host key  $fp (same as network SSH)" "$T/status"
 check "status prints the system host key fingerprint" $?
@@ -101,7 +101,7 @@ check "passwords off in sshd_config.d apply to BLE" $?
 check "AllowUsers in sshd_config.d applies to BLE" $?
 [ "$(ble maxauthtries)" = 2 ]
 check "MaxAuthTries in sshd_config.d applies to BLE" $?
-blessh server status 2>&1 | grep -q '^  Policy    as network SSH: passwords no, root [a-z -]*, AllowUsers alice$'
+blesshctl status 2>&1 | grep -q '^  Policy    as network SSH: passwords no, root [a-z -]*, AllowUsers alice$'
 check "status reports passwords off and AllowUsers" $?
 
 sed -i 's/^#AllowGroups blessh/AllowGroups blessh/' /etc/blessh/sshd_config
@@ -117,27 +117,27 @@ cmp -s /etc/default/blessh /usr/share/blessh/default && grep -q '^BLESSH_NAME=$'
 check "first installation makes the settings file" $?
 ! dpkg-query -W -f '${Conffiles}' blessh | grep -q /etc/default/blessh
 check "... which is not a conffile: no upgrade asks about it" $?
-blessh server status 2>&1 | grep -q '^  Settings  *4 sessions, L2CAP on, not discoverable$'
+blesshctl status 2>&1 | grep -q '^  Settings  *4 sessions, L2CAP on, not discoverable$'
 check "status shows the settings that apply" $?
 sed -i 's/^BLESSH_NAME=$/BLESSH_NAME=from-var/; s/^BLESSH_MAX_SESSIONS=4$/BLESSH_MAX_SESSIONS=2/' /etc/default/blessh
-blessh server status 2>&1 | grep -q '^  Name  *from-var (BLESSH_NAME)$' &&
-    blessh server status 2>&1 | grep -q '^  Settings  *2 sessions (BLESSH_MAX_SESSIONS), L2CAP on, not discoverable$'
+blesshctl status 2>&1 | grep -q '^  Name  *from-var (BLESSH_NAME)$' &&
+    blesshctl status 2>&1 | grep -q '^  Settings  *2 sessions (BLESSH_MAX_SESSIONS), L2CAP on, not discoverable$'
 check "status: a variable, and where the value comes from" $?
-[ "$(BLESSH_NAME=from-var blessh server run --print-name)" = from-var ] &&
-    [ "$(BLESSH_NAME=from-var blessh server run --name from-flag --print-name)" = from-flag ]
+[ "$(BLESSH_NAME=from-var blesshctl run --print-name)" = from-var ] &&
+    [ "$(BLESSH_NAME=from-var blesshctl run --name from-flag --print-name)" = from-flag ]
 check "the server takes a variable, and a flag before it" $?
 echo 'BLESSH_ARGS="--discoverable"' >> /etc/default/blessh
-blessh server status 2>&1 | grep -q '^  Visible  *also in device lists  *OK$'
+blesshctl status 2>&1 | grep -q '^  Visible  *also in device lists  *OK$'
 check "status: --discoverable shows it in device lists" $?
 echo 'BLESSH_MAX_SESSIONS=many' >> /etc/default/blessh
-blessh server status 2>&1 | grep -q '^  Settings  *not valid  *FAIL  BLESSH_MAX_SESSIONS=many'
+blesshctl status 2>&1 | grep -q '^  Settings  *not valid  *FAIL  BLESSH_MAX_SESSIONS=many'
 check "status says which setting is not valid" $?
-BLESSH_MAX_SESSIONS=many blessh server run --print-name > "$T/out" 2>&1; rc=$?
+BLESSH_MAX_SESSIONS=many blesshctl run --print-name > "$T/out" 2>&1; rc=$?
 [ $rc = 2 ] && grep -q 'BLESSH_MAX_SESSIONS=many' "$T/out"
 check "... and the server does not start with it" $?
 sed -i '/^BLESSH_MAX_SESSIONS=many$/d' /etc/default/blessh
 echo 'BLESSH_ADAPTOR=hci1' >> /etc/default/blessh
-blessh server status 2>&1 | grep -q '^  Settings  *unknown name  *NOTE  BLESSH_ADAPTOR in'
+blesshctl status 2>&1 | grep -q '^  Settings  *unknown name  *NOTE  BLESSH_ADAPTOR in'
 check "status notes a name that is not a setting" $?
 
 # EATT: off on BlueZ < 5.67 through the kernel's ECRED switch (a stand-in
@@ -178,8 +178,10 @@ grep -q 'ExecStartPre=+/usr/lib/blessh/unblock-bluetooth' /usr/lib/systemd/syste
 check "service runs unblock-bluetooth before the server" $?
 grep -q '^BLESSH_UNBLOCK_BLUETOOTH_ON_START=no$' /usr/share/blessh/default
 check "the settings file has it, off" $?
-grep -q 'ExecStart=/usr/bin/blessh server run ' /usr/lib/systemd/system/blessh-server.service
+grep -q '^ExecStart=/usr/bin/blessh --ctl run ' /usr/lib/systemd/system/blessh-server.service
 check "service starts the server" $?
+grep -q '^ExecStart=-/usr/bin/blessh --ctl session -- /usr/sbin/sshd -i ' /usr/lib/systemd/system/blessh-session@.service
+check "session unit starts the session helper" $?
 grep -qx 'RuntimeDirectory=sshd' /usr/lib/systemd/system/blessh-session@.service && [ ! -e /usr/lib/tmpfiles.d/blessh.conf ]
 check "session unit creates /run/sshd (no tmpfiles line)" $?
 grep -qx 'ListenStream=/run/blessh/session.sock' /usr/lib/systemd/system/blessh-session.socket
@@ -197,8 +199,38 @@ case "$(blessh --version)" in
     *) false ;;
 esac
 check "the version is the package's ($(blessh --version))" $?
-blessh proxy --help > /dev/null && blessh scan --help > /dev/null
-check "client subcommands" $?
+blesshctl proxy --help > /dev/null && blesshctl scan --help > /dev/null
+check "commands for scripts" $?
+
+# blesshctl is a script: it finds its program without PATH and through a
+# link, leaves the arguments as they are, and is replaced by the program.
+ln -s /usr/bin/blesshctl "$T/link"
+[ "$(env -i PATH=/nowhere "$T/link" --version)" = "$(blessh --version)" ]
+check "blesshctl runs through a link and without a PATH" $?
+blesshctl > "$T/out" 2>&1; rc=$?
+[ $rc = 0 ] && grep -q '^Usage: blesshctl <command>' "$T/out" && ! grep -qE '^  (run|session) ' "$T/out"
+check "blesshctl alone prints its commands" $?
+blesshctl run --print-name --name 'a  b' > "$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && grep -q -- '"a  b"' "$T/out"
+check "... keeps white space in an argument, and the exit status" $?
+blesshctl proxy '' > "$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && grep -q "value is required for '<SERVER>'" "$T/out"
+check "... and an empty argument" $?
+sleep 5 | blesshctl session -- true > /dev/null 2>&1 &
+pid=$!
+sleep 1
+[ "$(readlink /proc/$pid/exe)" = /usr/bin/blessh ]
+check "... and the process is the program's" $?
+kill $pid; wait $pid; rc=$?
+[ $rc = 143 ]
+check "... which a signal reaches" $?
+blesshctl my-pi > "$T/out" 2>&1; rc=$?
+[ $rc = 2 ] && grep -q 'to connect to a server: blessh my-pi$' "$T/out"
+check "blesshctl with a server's name says how to connect" $?
+blessh > "$T/out" 2>&1 < /dev/null; rc=$?
+blesshctl scan > "$T/out2" 2>&1 < /dev/null
+[ $rc = $? ] && cmp -s "$T/out" "$T/out2" && [ -s "$T/out" ]
+check "blessh without a terminal is blesshctl scan" $?
 
 # Without systemd in the container, enable gets as far as turning the
 # units on for the next boot.
@@ -295,7 +327,7 @@ check "installer without --server does not offer to turn on a server that is on"
 rmdir /run/systemd/system
 
 apt-get purge -y blessh > "$T/purge.log" 2>&1 || { cat "$T/purge.log"; exit 1; }
-[ ! -e /etc/blessh ] && [ ! -e /etc/default/blessh ] && [ ! -e /usr/bin/blessh ]
+[ ! -e /etc/blessh ] && [ ! -e /etc/default/blessh ] && [ ! -e /usr/bin/blessh ] && [ ! -e /usr/bin/blesshctl ]
 check "purge removes the program and the configuration" $?
 [ ! -e /etc/systemd/system/multi-user.target.wants/blessh-server.service ]
 check "purge turns the server off" $?

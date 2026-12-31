@@ -30,8 +30,10 @@ attribution (no `Co-Authored-By` for tools, no "Generated with" lines).
 
 ## How changes get in
 
-Through a pull request to `dev`, one fix or one feature each, squashed
-when merged; a change to the protocol, to other Bluetooth services or to
+Through a pull request that is merged into `dev`, one fix or one feature
+each, squashed. `main` is the last release and moves only with one
+([development.md](development.md#releases)): links to the documentation
+from the program and the packages go to `main`. A change to the protocol, to other Bluetooth services or to
 the system starts with an issue. The rules for sending one, and for
 reporting a problem: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
@@ -59,7 +61,7 @@ reporting a problem: [CONTRIBUTING.md](../CONTRIBUTING.md).
 | [compatibility.md](compatibility.md) | What installed clients rely on and how the protocol grows |
 | [linux.md](linux.md) | Linux: packages, server settings, logs and audit, requirements, Bluetooth blocked at start, a controller that does not answer, desktop systems, Bookworm, iPhone and iPad clients |
 | [macos-server.md](macos-server.md) | The macOS server: setup, names, logs, and how it reaches sshd (the options compared) |
-| [client.md](client.md) | The `blessh` command: usage, server names, transports and fallback, known limits, Linux and macOS notes |
+| [client.md](client.md) | The commands `blessh` and `blesshctl`: usage, server names, transports and fallback, known limits, Linux and macOS notes |
 | [development.md](development.md) | Layout, checks, macOS builds, releases and their secrets |
 | [SECURITY.md](SECURITY.md) | Recommendations, threat model, findings |
 | [testing.md](testing.md) | How to test on real hardware |

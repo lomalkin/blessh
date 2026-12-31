@@ -75,7 +75,7 @@ time, and it depends on a single ATT bearer (EATT off). It stays as the
 lowest common denominator and for clients that already exist.
 
 A client reads INFO after connecting; if it names a PSM and the platform
-has L2CAP, the channel is used, otherwise the GATT stream. `blessh proxy
+has L2CAP, the channel is used, otherwise the GATT stream. `blesshctl proxy
 --gatt` forces the stream for tests.
 
 Rejected alternatives and why: BR/EDR PAN and RFCOMM need classic pairing
@@ -91,10 +91,10 @@ crates/blessh-core     protocol code without I/O: BleStream frames and link stat
 crates/blessh-ble      platform Bluetooth layer shared by server and client:
                        BlueZ (GATT packet transports, L2CAP helpers) and
                        CoreBluetooth (central, peripheral, L2CAP streams)
-crates/blessh-server   the server as a library: `blessh server run` (daemon),
+crates/blessh-server   the server as a library: `blesshctl run` (daemon),
                        enable/disable/status, `session` (Linux root helper)
-crates/blessh-client   the one program, blessh: ssh wrapper, scan, proxy, and
-                       `blessh server` from blessh-server
+crates/blessh-client   the one program, blessh: ssh wrapper, and after --ctl
+                       (`blesshctl`) scan, proxy and the server's commands
 packaging/linux        systemd units, sshd_config, D-Bus policy, sysusers,
                        maintainer scripts
 packaging/macos        Info.plist embedded in the program, the sshd launchd
@@ -103,14 +103,14 @@ packaging/homebrew     the formula template for the tap
 ```
 
 On Linux one Debian package, `blessh`, holds the program and the server's
-systemd units, off until `blessh server enable`. The daemon runs as
+systemd units, off until `blesshctl enable`. The daemon runs as
 `_blessh` with a D-Bus policy that allows only
 the BlueZ calls it makes, and a hardened systemd unit. It registers the
 GATT service and the advertisement with bluetoothd and opens the L2CAP
 listener directly in the kernel (no privilege is needed for dynamic PSMs).
 Every session, whichever transport, becomes one connection to
 `/run/blessh/session.sock`, a systemd socket with `Accept=yes` that starts
-`blessh-session@.service` as root: `blessh server session` reads one preamble line
+`blessh-session@.service` as root: `blesshctl session` reads one preamble line
 (session id, device address and type, transport), logs it, and execs
 `sshd -i -f /etc/blessh/sshd_config`, which only includes the system
 `sshd_config`. sshd sees the client as "UNKNOWN", so `Match Address` and
@@ -119,7 +119,7 @@ Every session, whichever transport, becomes one connection to
 On macOS the server is a Homebrew service (a LaunchAgent) in the user's
 session, since CoreBluetooth refuses daemons, and serves INFO and the PSM
 but not the GATT stream. It hands every channel to a launchd job that
-`blessh server enable` installs once: Apple's `sshd -i` per connection on
+`blesshctl enable` installs once: Apple's `sshd -i` per connection on
 127.0.0.1, with `/etc/blessh/sshd_config` including the system
 configuration, so no blessh code runs as root
 ([macos-server.md](macos-server.md)). CoreBluetooth's managers run their

@@ -1,4 +1,4 @@
-//! `blessh server run` on Linux: exposes the BleStream GATT service and the
+//! `blesshctl run` on Linux: exposes the BleStream GATT service and the
 //! L2CAP channels through BlueZ and forwards each BLE client to a session
 //! socket (normally a systemd socket that spawns `sshd -i` per connection).
 
@@ -450,7 +450,7 @@ impl Args {
     }
 }
 
-/// Where a setting of the server comes from, for `blessh server status`.
+/// Where a setting of the server comes from, for `blesshctl status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     Default,
@@ -486,7 +486,7 @@ pub(crate) fn effective(file: &str) -> Result<Effective, String> {
     // systemd splits $BLESSH_ARGS at white space, without quoting.
     let flags = settings::lookup(&pairs, settings::ARGS).unwrap_or_default();
     let matches = Args::command()
-        .try_get_matches_from(std::iter::once("blessh server run").chain(flags.split_whitespace()))
+        .try_get_matches_from(std::iter::once("blesshctl run").chain(flags.split_whitespace()))
         .map_err(|e| {
             let text = e.to_string();
             let first = text.lines().next().unwrap_or_default();
@@ -1722,7 +1722,7 @@ mod tests {
     #[test]
     fn one_channel_for_each_receive_mtu() {
         let mtus = |args: &[&str]| {
-            Args::try_parse_from([&["blessh server run"], args].concat()).map(|a| a.l2cap_mtu)
+            Args::try_parse_from([&["blesshctl run"], args].concat()).map(|a| a.l2cap_mtu)
         };
         assert_eq!(mtus(&[]).unwrap(), Mtus(vec![1024, 64]));
         for (list, small, psms) in [

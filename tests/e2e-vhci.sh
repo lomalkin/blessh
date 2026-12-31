@@ -1,9 +1,9 @@
 #!/bin/sh
 # End-to-end test over real BlueZ with two virtual controllers (btvirt):
-# `blessh server run` serves on one adapter as an unprivileged user, blessh
+# `blessh --ctl run` serves on one adapter as an unprivileged user, blessh
 # connects from the other as an OpenSSH ProxyCommand, over the L2CAP
 # channel and over the GATT stream. sshd is started per session by
-# systemd-socket-activate and `blessh server session`, mimicking
+# systemd-socket-activate and `blessh --ctl session`, mimicking
 # blessh-session.socket.
 #
 # Setup (root): modprobe hci_vhci; btvirt -l2. The virtual controllers
@@ -65,7 +65,7 @@ forget_devices() {
 }
 forget_devices
 
-systemd-socket-activate -l "$T/session.sock" --inetd -a "$BIN/blessh" server session -- /usr/sbin/sshd -i -f "$T/sshd_config" -E "$T/sshd.log" \
+systemd-socket-activate -l "$T/session.sock" --inetd -a "$BIN/blessh" --ctl session -- /usr/sbin/sshd -i -f "$T/sshd_config" -E "$T/sshd.log" \
     > "$T/socket-activate.log" 2>&1 &
 SA=$!
 DAEMON_ARGS="--adapter $SERVER_HCI --name vhci-server --session-socket $T/session.sock --host-key $T/hostkey.pub --max-sessions 2 ${SERVER_ARGS:-}"
@@ -75,10 +75,10 @@ if [ -n "${DAEMON_USER:-}" ]; then
     chmod 666 "$T/session.sock"
     # shellcheck disable=SC2086
     sudo -u "$DAEMON_USER" env RUST_LOG=debug ${DBUS_SYSTEM_BUS_ADDRESS:+DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SYSTEM_BUS_ADDRESS} \
-        "$T/blessh" server run $DAEMON_ARGS > "$T/daemon.log" 2>&1 &
+        "$T/blessh" --ctl run $DAEMON_ARGS > "$T/daemon.log" 2>&1 &
 else
     # shellcheck disable=SC2086
-    RUST_LOG=debug "$BIN/blessh" server run $DAEMON_ARGS > "$T/daemon.log" 2>&1 &
+    RUST_LOG=debug "$BIN/blessh" --ctl run $DAEMON_ARGS > "$T/daemon.log" 2>&1 &
 fi
 D=$!
 trap 'kill $D $SA 2>/dev/null || true; forget_devices' EXIT
@@ -113,7 +113,7 @@ run() {
     wait_link_down
     # shellcheck disable=SC2086
     timeout 120 $SSH -o HostKeyAlias=vhci-server \
-        -o ProxyCommand="env RUST_LOG=info $BIN/blessh proxy ${CONNECT_ARGS:-} --adapter $CLIENT_HCI $SERVER 2>>$T/connect.log" \
+        -o ProxyCommand="env RUST_LOG=info $BIN/blessh --ctl proxy ${CONNECT_ARGS:-} --adapter $CLIENT_HCI $SERVER 2>>$T/connect.log" \
         "$(id -un)@vhci-server" "$@"
 }
 
@@ -122,7 +122,7 @@ run() {
 run_keep() {
     # shellcheck disable=SC2086
     timeout 60 $SSH -o HostKeyAlias=vhci-server \
-        -o ProxyCommand="env RUST_LOG=info $BIN/blessh proxy --keep-link ${CONNECT_ARGS:-} --adapter $CLIENT_HCI $SERVER 2>>$T/connect.log" \
+        -o ProxyCommand="env RUST_LOG=info $BIN/blessh --ctl proxy --keep-link ${CONNECT_ARGS:-} --adapter $CLIENT_HCI $SERVER 2>>$T/connect.log" \
         "$(id -un)@vhci-server" "$@"
 }
 
@@ -130,7 +130,7 @@ run_keep() {
 run_now() {
     # shellcheck disable=SC2086
     timeout 60 $SSH -o HostKeyAlias=vhci-server \
-        -o ProxyCommand="env RUST_LOG=info $BIN/blessh proxy ${CONNECT_ARGS:-} --adapter $CLIENT_HCI $SERVER 2>>$T/connect.log" \
+        -o ProxyCommand="env RUST_LOG=info $BIN/blessh --ctl proxy ${CONNECT_ARGS:-} --adapter $CLIENT_HCI $SERVER 2>>$T/connect.log" \
         "$(id -un)@vhci-server" "$@"
 }
 
@@ -138,7 +138,7 @@ run_now() {
 # at all (not seen on real controllers); wait until the server is visible.
 seen=
 for _ in 1 2 3 4 5 6; do
-    if "$BIN/blessh" scan --adapter "$CLIENT_HCI" --timeout 8 2>/dev/null | grep -q "$SERVER"; then
+    if "$BIN/blessh" --ctl scan --adapter "$CLIENT_HCI" --timeout 8 2>/dev/null | grep -q "$SERVER"; then
         seen=1
         break
     fi

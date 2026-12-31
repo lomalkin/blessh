@@ -143,7 +143,7 @@ check "20 sessions back to back" $r
 marker=$((40000 + $$ % 10000))
 (run -tt "sleep $marker" < /dev/null > /dev/null 2>&1 &)
 sleep 10
-pkill -f "blessh proxy .*$NAME"
+pkill -f "blessh --ctl proxy .*$NAME"
 sleep 6
 r=$(run "ps -eo args | grep -c '^sleep $marker\$'")
 [ "$r" = 0 ]

@@ -1,7 +1,7 @@
-//! `blessh server run` on macOS: CoreBluetooth through blessh-ble. Runs in
+//! `blesshctl run` on macOS: CoreBluetooth through blessh-ble. Runs in
 //! the user's session (macOS grants Bluetooth to logged-in users, not to
 //! daemons), started by `brew services`. Every L2CAP channel becomes one
-//! TCP connection to the localhost sshd job that `blessh server enable`
+//! TCP connection to the localhost sshd job that `blesshctl enable`
 //! installs (docs/macos-server.md), or one run of a command for tests.
 
 use std::{
@@ -33,6 +33,8 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
+use crate::macos_service;
+
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: CoreBluetooth server")]
 pub(crate) struct Args {
@@ -49,7 +51,7 @@ pub(crate) struct Args {
     /// Print the name the server would advertise and exit.
     #[arg(long)]
     print_name: bool,
-    /// Port of the sshd job on 127.0.0.1 (`blessh server enable`).
+    /// Port of the sshd job on 127.0.0.1 (`blesshctl enable`).
     #[arg(long, default_value_t = SSHD_PORT)]
     sshd_port: u16,
     /// Run this command for every session instead of using the socket; its
@@ -62,6 +64,12 @@ pub(crate) struct Args {
     /// SSH host public key whose fingerprint is logged at start-up.
     #[arg(long, default_value = "/etc/ssh/ssh_host_ed25519_key.pub")]
     host_key: PathBuf,
+}
+
+/// Whether the server takes these options.
+pub(crate) fn valid(options: &[String]) -> bool {
+    let argv = std::iter::once("run").chain(options.iter().map(String::as_str));
+    Args::try_parse_from(argv).is_ok_and(|a| !a.name.is_some_and(|n| name::check(&n).is_err()))
 }
 
 /// How long a client has for its channel hello.
@@ -91,6 +99,17 @@ pub fn main(argv: Vec<String>) -> i32 {
     if args.print_name {
         println!("{name}");
         return 0;
+    }
+    if let Some(label) = macos_service::label() {
+        match macos_service::renew(&macos_service::agents(), label) {
+            Ok(None) => {}
+            Ok(Some(f)) => info!("{}: has the command line of this version now", f.display()),
+            Err(e) => warn!("the service's file was left as it is: {e}"),
+        }
+        let line: Vec<String> = std::env::args().collect();
+        if let Some(o) = macos_service::dropped(&line, valid) {
+            warn!("the options in the service's file are not valid, none of them is used: {o}");
+        }
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -162,7 +181,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn Error>> {
     if args.session_command.is_none() && !Path::new(crate::macos_admin::DAEMON_PLIST).exists() {
         warn!(
             "the sshd job is not installed ({}): sessions are refused until \
-             `blessh server enable` installs it",
+             `blesshctl enable` installs it",
             crate::macos_admin::DAEMON_PLIST
         );
     }
@@ -321,7 +340,7 @@ async fn run_session(
         Ok(l) => l,
         Err(e) => {
             let reason = if e.kind() == io::ErrorKind::ConnectionRefused {
-                "SSH is not enabled on this Mac (blessh server enable)"
+                "SSH is not enabled on this Mac (blesshctl enable)"
             } else {
                 "session unavailable"
             };
