@@ -91,8 +91,10 @@ What to do after the upgrade:
   change.
 * On Linux the installer, `enable` and `status` end with how to connect, or
   with what is still missing.
-* `blesshctl status` on a Mac says FAIL when every session is refused because its
-  sshd job is missing. On Linux it ends with exit status 3,
+* `blesshctl status` on a Mac says FAIL, and ends with 3, when Bluetooth is off or
+  not allowed; it used to say that all was well. It also says so when its sshd job
+  is missing, and notes a job of an older version, which `blesshctl enable`
+  replaces (sudo once). On Linux it ends with exit status 3,
   as documented, when `bluetooth.service` is disabled.
 
 **Documentation**
