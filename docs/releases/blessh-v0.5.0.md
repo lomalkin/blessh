@@ -22,5 +22,5 @@ What to do after the upgrade:
 | scripts with `blessh scan` or `blessh server …` | change the command; options, output and exit status are the same |
 | `blessh proxy` without a server | name the server; it used to connect to the first one it heard |
 | a Linux machine with the server on | nothing. The comments in an `/etc/default/blessh` from before still name the old commands; the settings are the same |
-| a Mac with the server on | nothing: the server restarts with the new version once no session is open, and brings its service file up to date. The next `blesshctl enable`, if you run it, asks for sudo once |
+| a Mac with the server on | nothing: the server restarts with the new version once no session is open, and brings its service file up to date |
 | a reason to go back to an older version | on Linux install its package; on a Mac also run `brew services restart blessh` |

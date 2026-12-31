@@ -93,7 +93,9 @@ fn enable() -> Result<(), String> {
 
     let plist = PLIST_TEMPLATE.replace("@PORT@", &SSHD_PORT.to_string());
     let installed = std::fs::read_to_string(DAEMON_PLIST).ok();
-    let up_to_date = installed.as_deref() == Some(plist.as_str())
+    let up_to_date = installed
+        .as_deref()
+        .is_some_and(|i| without_comment(i) == without_comment(&plist))
         && daemon_loaded()
         && Path::new(SSHD_CONFIG).exists()
         && Path::new(HOST_KEY).exists();
@@ -182,17 +184,22 @@ fn status() -> i32 {
             println!("{line}");
         }
     }
-    // The server writes it when it starts.
-    if LABELS
-        .iter()
-        .any(|l| macos_service::outdated(&macos_service::agents(), l) != Ok(None))
-    {
-        check(
-            "Service file",
-            "not of this version",
-            Level::Note,
-            "blesshctl enable brings it up to date",
-        );
+    let mut left_alone = None;
+    for label in LABELS {
+        match macos_service::outdated(&macos_service::agents(), label) {
+            Ok(None) => {}
+            // The server writes it when it starts.
+            Ok(Some(_)) => check(
+                "Service file",
+                "of another version",
+                Level::Note,
+                "blesshctl enable brings it up to date",
+            ),
+            Err(e) => {
+                check("Service file", "left as it is", Level::Note, "see Service");
+                left_alone = Some(e);
+            }
+        }
     }
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
     println!(
@@ -212,6 +219,9 @@ fn status() -> i32 {
     }
     if let Some(fp) = crate::report::fingerprint(HOST_KEY) {
         info("Host key", &format!("{fp} (same as Remote Login)"));
+    }
+    if let Some(why) = &left_alone {
+        info("Service", why);
     }
     info("Override", SSHD_CONFIG);
     if let Some(prefix) = brew().and_then(|b| b.parent()?.parent().map(Path::to_path_buf)) {
@@ -380,6 +390,15 @@ fn service_pid() -> Option<Option<u32>> {
     })
 }
 
+/// The sshd job's file without its comment, which does not make it another
+/// job: replacing the file takes sudo.
+fn without_comment(plist: &str) -> String {
+    match (plist.find("<!--"), plist.find("-->")) {
+        (Some(from), Some(to)) if from < to => [&plist[..from], &plist[to..]].concat(),
+        _ => plist.to_owned(),
+    }
+}
+
 fn port_taken() -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, SSHD_PORT));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
@@ -441,6 +460,18 @@ mod tests {
         assert!(server.contains("stopped") && server.contains("FAIL"));
         let [_, server] = logged_out_checks(false);
         assert!(server.contains("off") && server.contains("NOTE"));
+    }
+
+    #[test]
+    fn another_comment_does_not_make_another_job() {
+        let old = PLIST_TEMPLATE.replace("installed by", "of an older version, installed by");
+        assert_ne!(old, PLIST_TEMPLATE);
+        assert_eq!(without_comment(&old), without_comment(PLIST_TEMPLATE));
+        assert_ne!(
+            without_comment(&PLIST_TEMPLATE.replace("127.0.0.1", "0.0.0.0")),
+            without_comment(PLIST_TEMPLATE)
+        );
+        assert!(without_comment(PLIST_TEMPLATE).contains("<string>/usr/sbin/sshd</string>"));
     }
 
     #[test]

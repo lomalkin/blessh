@@ -62,9 +62,11 @@ Homebrew leaves the service's own file,
 launchd keeps the command line it read there until the next login. The new
 version serves with the line of an older one too, and when it starts it
 writes its own line into the file; what else is in the file stays. A line
-that was changed by hand is left alone: the log says so, and `blesshctl
-status` has the line `Service file`. After going back to an older version,
-run `brew services restart blessh`.
+that was changed by hand is left alone. `blesshctl status` then says
+`Service file  left as it is` and why, and options that were added to the
+line of an older version do not apply any more. `brew services restart
+blessh` writes Homebrew's own file. Run that also after going back to an
+older version.
 
 BLE sessions reach sshd from 127.0.0.1, so a `Match Address 127.0.0.1`
 block in the system configuration applies to them.

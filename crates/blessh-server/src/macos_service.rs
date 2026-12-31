@@ -55,7 +55,8 @@ pub(crate) fn renew(agents: &Path, label: &str) -> Result<Option<PathBuf>, Strin
 }
 
 /// The service's file and what it should be, when it has the command line of
-/// another version.
+/// another version. An error says why the file is left alone, and what makes
+/// it Homebrew's again.
 pub(crate) fn outdated(agents: &Path, label: &str) -> Result<Option<(PathBuf, String)>, String> {
     // A link (somebody keeps such files elsewhere) stays one.
     let Ok(path) = fs::canonicalize(agents.join(format!("{label}.plist"))) else {
@@ -64,7 +65,10 @@ pub(crate) fn outdated(agents: &Path, label: &str) -> Result<Option<(PathBuf, St
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     match with_line_of_installed(&text, label) {
         Ok(new) => Ok(new.map(|t| (path, t))),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(e) => Err(format!(
+            "{}: {e}; `brew services restart blessh` writes Homebrew's own",
+            path.display()
+        )),
     }
 }
 
@@ -266,6 +270,7 @@ mod tests {
             fs::write(mac.file(LABELS[0]), &text).unwrap();
             let e = renew(&mac.agents(), LABELS[0]).unwrap_err();
             assert!(e.contains(why), "{why}: {e}");
+            assert!(e.contains("brew services restart blessh"), "{e}");
             assert_eq!(mac.read(LABELS[0]), text);
         }
     }
