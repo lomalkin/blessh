@@ -33,7 +33,7 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-use crate::macos_service;
+use crate::{macos_admin, macos_service};
 
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: CoreBluetooth server")]
@@ -105,6 +105,9 @@ pub fn main(argv: Vec<String>) -> i32 {
             Ok(None) => {}
             Ok(Some(f)) => info!("{}: has the command line of this version now", f.display()),
             Err(e) => warn!("the service's file was left as it is: {e}"),
+        }
+        if macos_admin::sshd_job_is_old() {
+            warn!("the sshd job is of another version; `blesshctl enable` brings it up to date");
         }
         let line: Vec<String> = std::env::args().collect();
         if let Some(o) = macos_service::dropped(&line, valid) {
