@@ -462,21 +462,17 @@ fn eatt_hint() -> Option<String> {
 struct DeviceLock(Option<std::fs::File>);
 
 impl DeviceLock {
-    fn path(addr: Address) -> Option<std::path::PathBuf> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        Some(dir.join(format!("blessh-{}.lock", addr.to_string().replace(':', ""))))
+    /// The file's name.
+    fn name(addr: Address) -> String {
+        format!("blessh-{}.lock", addr.to_string().replace(':', ""))
     }
 
     async fn shared(addr: Address) -> Self {
-        let Some(path) = Self::path(addr) else {
-            return Self(None);
-        };
-        let file = match Self::open(&path) {
+        let name = Self::name(addr);
+        let file = match crate::cache::open_lock(&name, true) {
             Ok(f) => f,
             Err(e) => {
-                debug!("cannot open lock file {}: {e}", path.display());
+                debug!("cannot open the lock file {name}, not sharing the link: {e}");
                 return Self(None);
             }
         };
@@ -491,15 +487,6 @@ impl DeviceLock {
         }
         warn!("another blessh still uses {addr}, connecting anyway");
         Self(None)
-    }
-
-    fn open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path)
     }
 
     /// Takes the shared lock, unless another instance is just leaving. An
@@ -898,10 +885,7 @@ async fn release(dev: &Device, link: AttLink, disconnect: bool) {
 /// Whether another blessh of this user holds the device's lock.
 fn others_use(addr: Address) -> bool {
     use std::os::fd::AsRawFd;
-    let Some(path) = DeviceLock::path(addr) else {
-        return false;
-    };
-    match std::fs::File::open(path) {
+    match crate::cache::open_lock(&DeviceLock::name(addr), false) {
         Ok(f) => (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) != 0,
         Err(_) => false,
     }
@@ -1395,7 +1379,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("blessh-lock-test-{}", std::process::id()));
         let info = "name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0";
         let enter = || {
-            let f = DeviceLock::open(&path).unwrap();
+            let f = crate::cache::open_in_shared(&path, true).unwrap();
             assert!(DeviceLock::join(&f));
             DeviceLock(Some(f))
         };
