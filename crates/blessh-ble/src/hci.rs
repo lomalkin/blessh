@@ -1,7 +1,8 @@
 //! Questions to a Bluetooth controller, past BlueZ and the kernel's
 //! bookkeeping, over a raw HCI socket: its version (HCI Read Local Version
 //! Information) and whether it has the LE Data Length Extension (HCI Read
-//! Local Supported Commands). What the kernel and bluetoothd report about
+//! Local Supported Commands). And one to the kernel: whether the controller
+//! is on a serial line. What the kernel and bluetoothd report about
 //! an adapter (powered, its address) comes from their memory; a controller
 //! that has stopped answering still looks fine there. These commands reach
 //! the controller itself.
@@ -18,6 +19,11 @@ use std::{
 const BTPROTO_HCI: libc::c_int = 1;
 const SOL_HCI: libc::c_int = 0;
 const HCI_FILTER: libc::c_int = 2;
+/// _IOR('H', 211, int): what the kernel knows of an adapter.
+const HCIGETDEVINFO: u32 = 0x8004_48d3;
+/// The bus of a controller on a serial line, in the lower half of
+/// `DevInfo::kind`.
+const HCI_UART: u8 = 3;
 const HCI_COMMAND_PKT: u8 = 0x01;
 const HCI_EVENT_PKT: u8 = 0x04;
 const EVT_CMD_COMPLETE: u8 = 0x0e;
@@ -40,6 +46,19 @@ struct Filter {
     type_mask: u32,
     event_mask: [u32; 2],
     opcode: u16,
+}
+
+/// The kernel's struct hci_dev_info, up to what is read here; the rest is
+/// room for what the kernel writes.
+#[repr(C)]
+struct DevInfo {
+    dev: u16,
+    name: [u8; 8],
+    address: [u8; 6],
+    flags: u32,
+    /// The bus in bits 0 to 3, the kind of controller above them.
+    kind: u8,
+    rest: [u8; 107],
 }
 
 /// What a controller says about itself.
@@ -150,12 +169,40 @@ pub fn has_data_length_extension(dev: u16, timeout: Duration) -> io::Result<bool
     data_length_extension(&command(dev, READ_LOCAL_SUPPORTED_COMMANDS, timeout)?)
 }
 
-/// Sends the command `opcode`, which takes no parameters, to the
-/// controller of adapter `dev` and waits up to `timeout` for its return
-/// parameters.
-fn command(dev: u16, opcode: u16, timeout: Duration) -> io::Result<Vec<u8>> {
+/// Whether the controller of adapter `dev` is on a serial line (UART), as
+/// the kernel says; the controller is not asked.
+pub fn on_serial_line(dev: u16) -> io::Result<bool> {
+    let fd = socket()?;
+    let mut info = DevInfo {
+        dev,
+        name: [0; 8],
+        address: [0; 6],
+        flags: 0,
+        kind: 0,
+        rest: [0; 107],
+    };
+    // SAFETY: the structure is longer than what the kernel writes, 92 bytes.
+    let r = unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            HCIGETDEVINFO as _,
+            std::ptr::from_mut(&mut info),
+        )
+    };
+    if r < 0 {
+        return Err(last_error());
+    }
+    Ok(is_uart(info.kind))
+}
+
+fn is_uart(kind: u8) -> bool {
+    kind & 0x0f == HCI_UART
+}
+
+/// A raw HCI socket.
+fn socket() -> io::Result<OwnedFd> {
     // SAFETY: a new socket; its descriptor is owned from here on.
-    let fd = unsafe {
+    unsafe {
         let fd = libc::socket(
             libc::AF_BLUETOOTH,
             libc::SOCK_RAW | libc::SOCK_CLOEXEC,
@@ -164,8 +211,15 @@ fn command(dev: u16, opcode: u16, timeout: Duration) -> io::Result<Vec<u8>> {
         if fd < 0 {
             return Err(last_error());
         }
-        OwnedFd::from_raw_fd(fd)
-    };
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+/// Sends the command `opcode`, which takes no parameters, to the
+/// controller of adapter `dev` and waits up to `timeout` for its return
+/// parameters.
+fn command(dev: u16, opcode: u16, timeout: Duration) -> io::Result<Vec<u8>> {
+    let fd = socket()?;
     let addr = SockaddrHci {
         family: libc::AF_BLUETOOTH as libc::sa_family_t,
         dev,
@@ -333,6 +387,21 @@ mod tests {
             .unwrap()
             .is_err());
         assert!(extension_in(&with[..7 + 33]).unwrap().is_err());
+    }
+
+    /// `DevInfo` as the kernel lays it out, and the bus in it.
+    #[test]
+    fn the_bus_of_an_adapter() {
+        assert_eq!(std::mem::offset_of!(DevInfo, flags), 16);
+        assert_eq!(std::mem::offset_of!(DevInfo, kind), 20);
+        assert!(std::mem::size_of::<DevInfo>() >= 92);
+        assert!(is_uart(0x03));
+        // An AMP controller on a serial line; virtual, USB, SDIO, SPI.
+        assert!(is_uart(0x13));
+        for kind in [0x00, 0x01, 0x06, 0x07, 0x30] {
+            assert!(!is_uart(kind), "{kind:#x}");
+        }
+        assert!(on_serial_line(u16::MAX - 1).is_err());
     }
 
     #[test]

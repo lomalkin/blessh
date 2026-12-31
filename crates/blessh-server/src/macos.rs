@@ -354,7 +354,7 @@ async fn run_session(
         }
     };
     let deadline = (started + HANDSHAKE_TIMEOUT).into();
-    if let Err(e) = channel::accept_until(&mut stream, &hello, deadline).await {
+    if let Err(e) = channel::accept_until(&mut stream, &hello, Duration::ZERO, deadline).await {
         info!("{central}: session {id}: channel handshake failed: {e}");
         count.fetch_sub(1, Ordering::SeqCst);
         return;
