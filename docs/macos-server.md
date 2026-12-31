@@ -61,12 +61,27 @@ Homebrew leaves the service's own file,
 `~/Library/LaunchAgents/sh.brew.blessh.plist`, as it is at an upgrade, and
 launchd keeps the command line it read there until the next login. The new
 version serves with the line of an older one too, and when it starts it
-writes its own line into the file; what else is in the file stays. A line
-that was changed by hand is left alone. `blesshctl status` then says
-`Service file  left as it is` and why, and options that were added to the
-line of an older version do not apply any more. `brew services restart
-blessh` writes Homebrew's own file. Run that also after going back to an
-older version.
+writes its own line into the file; options that were added after `run` and
+what else is in the file stay. A line that was changed in another way is
+left alone, and `blesshctl status` says `Service file  left as it is` and
+why.
+
+To have Homebrew's own file again, restart the service:
+
+```
+nohup brew services restart blessh >/dev/null 2>&1 &
+```
+
+**Over Bluetooth only in this form.** The restart stops the server, which
+ends the session. A plain `brew services restart blessh`, which Homebrew
+recommends after every upgrade, ends with it, and the server stays off
+until somebody starts it on the Mac or over the network. After an upgrade
+no restart is needed.
+
+**Going back to an older version:** 0.4.0 and older cannot run with the
+line of a newer one. Restart the service as above in the same session in
+which you installed the older version. Without that the server may seem to
+work, and not start at the next login.
 
 BLE sessions reach sshd from 127.0.0.1, so a `Match Address 127.0.0.1`
 block in the system configuration applies to them.

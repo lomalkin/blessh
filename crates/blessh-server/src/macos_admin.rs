@@ -116,6 +116,11 @@ fn enable() -> Result<(), String> {
             Err(e) => println!("Note: the service's file was left as it is: {e}"),
         }
     }
+    // On a running service `brew services start` only advises a restart,
+    // which cuts off whoever types it over Bluetooth.
+    if let Some(Some(_)) = service_pid() {
+        return Ok(());
+    }
     println!("Starting the server with Homebrew:");
     if !Command::new(&brew)
         .args(["services", "start", FORMULA])

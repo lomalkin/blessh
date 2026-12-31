@@ -32,15 +32,27 @@ pub(crate) fn agents() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/LaunchAgents")
 }
 
-/// The arguments of the service: `args` when they run the server, else
-/// those that do.
-pub(crate) fn arguments(args: Vec<String>) -> Vec<String> {
+/// Restarts the service, also from a session over Bluetooth: that ends when
+/// Homebrew stops the server, and without nohup Homebrew ends with it,
+/// before it has started the server again.
+pub(crate) const RESTART: &str = "nohup brew services restart blessh >/dev/null 2>&1 &";
+
+/// The arguments of the service: those that run the server, with the options
+/// that `args` has after `run`, in this version's line or an older one's.
+/// Options that are not `valid` are dropped: a server that ends over them
+/// cannot be reached to correct them.
+pub(crate) fn arguments(args: &[String], valid: impl Fn(&[String]) -> bool) -> Vec<String> {
+    let options = Some(after_run(args))
+        .filter(|o| valid(o))
+        .unwrap_or_default();
     let run = ["--ctl", "run"].map(str::to_owned);
-    if args.starts_with(&run) {
-        args
-    } else {
-        run.into()
-    }
+    [&run[..], options].concat()
+}
+
+/// What follows the word `run`; nothing without it.
+fn after_run<T: AsRef<str>>(args: &[T]) -> &[T] {
+    let run = args.iter().position(|a| a.as_ref() == "run");
+    run.map_or(&[], |i| &args[i + 1..])
 }
 
 /// Writes the command line of the installed version into the service's file
@@ -66,7 +78,7 @@ pub(crate) fn outdated(agents: &Path, label: &str) -> Result<Option<(PathBuf, St
     match with_line_of_installed(&text, label) {
         Ok(new) => Ok(new.map(|t| (path, t))),
         Err(e) => Err(format!(
-            "{}: {e}; `brew services restart blessh` writes Homebrew's own",
+            "{}: {e}; to have Homebrew's own again: {RESTART}",
             path.display()
         )),
     }
@@ -91,11 +103,19 @@ fn with_line_of_installed(text: &str, label: &str) -> Result<Option<String>, &'s
     if args.starts_with(&ours) {
         return Ok(None);
     }
-    if args[0] != ours[0] || args.len() > ours.len() {
+    // Options that somebody added stay.
+    let options = after_run(&args);
+    if args[0] != ours[0] || args.len() - options.len() > ours.len() {
         return Err("its command line was changed by hand");
     }
-    let new = [&text[..at.start], &shipped[ours_at], &text[at.end..]].concat();
-    Ok(Some(new))
+    let mut line = shipped[ours_at].to_owned();
+    let end = line.rfind("</string>").map_or(0, |i| i + "</string>".len());
+    let options: String = options
+        .iter()
+        .map(|o| format!("\n\t\t<string>{o}</string>"))
+        .collect();
+    line.insert_str(end, &options);
+    Ok(Some([&text[..at.start], &line, &text[at.end..]].concat()))
 }
 
 /// The `<array>` of `ProgramArguments`: where it is, and its strings.
@@ -211,11 +231,16 @@ mod tests {
     #[test]
     fn the_service_serves_whatever_its_arguments_are() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let run = v(&["--ctl", "run"]);
         for other in [&[][..], &["a", "b"], &["--ctl"], &["--ctl", "status"]] {
-            assert_eq!(arguments(v(other)), v(&["--ctl", "run"]), "{other:?}");
+            assert_eq!(arguments(&v(other), |_| true), run, "{other:?}");
         }
+        // Options stay, those of an older line too, unless they are wrong.
         let own = v(&["--ctl", "run", "--name", "my-mac"]);
-        assert_eq!(arguments(own.clone()), own);
+        for line in [own.clone(), v(&["old", "run", "--name", "my-mac"])] {
+            assert_eq!(arguments(&line, |_| true), own);
+            assert_eq!(arguments(&line, |o| o.is_empty()), run);
+        }
     }
 
     #[test]
@@ -248,6 +273,17 @@ mod tests {
     }
 
     #[test]
+    fn options_added_to_an_older_line_are_taken_over() {
+        let mac = Mac::new("old-options");
+        let options = ["--name", "my-mac", "--max-sessions", "2"];
+        let line = |words: &[&str]| mac.plist(LABELS[0], &[words, &options[..]].concat());
+        fs::write(mac.file(LABELS[0]), line(&["old", "run"])).unwrap();
+        assert!(renew(&mac.agents(), LABELS[0]).unwrap().is_some());
+        assert_eq!(mac.read(LABELS[0]), line(&["--ctl", "run"]));
+        assert_eq!(renew(&mac.agents(), LABELS[0]), Ok(None));
+    }
+
+    #[test]
     fn a_file_that_is_not_as_homebrew_wrote_it_is_left_alone() {
         let mac = Mac::new("foreign");
         let old = mac.plist(LABELS[0], &["old", "words"]);
@@ -270,7 +306,7 @@ mod tests {
             fs::write(mac.file(LABELS[0]), &text).unwrap();
             let e = renew(&mac.agents(), LABELS[0]).unwrap_err();
             assert!(e.contains(why), "{why}: {e}");
-            assert!(e.contains("brew services restart blessh"), "{e}");
+            assert!(e.contains(RESTART), "{e}");
             assert_eq!(mac.read(LABELS[0]), text);
         }
     }

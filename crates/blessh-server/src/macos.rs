@@ -66,6 +66,12 @@ pub(crate) struct Args {
     host_key: PathBuf,
 }
 
+/// Whether the server takes these options.
+pub(crate) fn valid(options: &[String]) -> bool {
+    let argv = std::iter::once("run").chain(options.iter().map(String::as_str));
+    Args::try_parse_from(argv).is_ok()
+}
+
 /// How long a client has for its channel hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a client has for the whole channel handshake, the probe

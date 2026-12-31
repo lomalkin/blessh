@@ -31,7 +31,7 @@ mod sshd_include;
 #[cfg(target_os = "macos")]
 pub fn arguments(args: Vec<String>) -> Vec<String> {
     match macos_service::label() {
-        Some(_) => macos_service::arguments(args),
+        Some(_) => macos_service::arguments(&args, macos::valid),
         None => args,
     }
 }
