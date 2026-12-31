@@ -100,12 +100,30 @@ fn every_word_after_ctl_is_a_command() {
         let out = ssh.blessh(&["--ctl", help]);
         assert_eq!(String::from_utf8(out.stdout).unwrap(), usage, "{help}");
     }
+    for (command, says) in [
+        ("enable", "Set the server of this machine up and start it"),
+        ("disable", "Stop the server of this machine"),
+        ("status", "Show whether the server of this machine runs"),
+        ("scan", "List servers in range"),
+        ("proxy", "Connect to a server and relay the session"),
+    ] {
+        let out = ssh.blessh(&["--ctl", command, "--help"]);
+        assert!(out.status.success(), "{command}: {out:?}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(help.starts_with(says), "{command}: {help}");
+        assert!(
+            help.contains(&format!("Usage: blesshctl {command}")),
+            "{command}: {help}"
+        );
+    }
     for (args, says) in [
         (
             &["--ctl", "my-pi"][..],
             "to connect to a server: blessh my-pi",
         ),
         (&["--ctl", "server", "status"], "no such command: server"),
+        (&["--ctl", "restart"], "to restart the server: "),
+        (&["--ctl", "status", "now"], "unexpected argument 'now'"),
         (&["--ctl", "-v", "status"], "no such command: -v"),
         (&["--ctl", ""], "no such command"),
         (&["--ctl", "proxy"], "<SERVER>"),

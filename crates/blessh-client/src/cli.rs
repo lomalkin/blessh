@@ -62,11 +62,28 @@ short for `blessh --ctl`.
 
 To connect to a server: `blessh [user@]server`.";
 
+/// What does to the server what `word` says, where the system has a command
+/// for it. On a Mac `restart` is the form that also works in a session over
+/// Bluetooth, which it ends (docs/macos-server.md).
+fn system_command(word: &str, mac: bool) -> Option<&'static str> {
+    Some(match (word, mac) {
+        ("start", false) => "sudo systemctl start blessh-server",
+        ("stop", false) => "sudo systemctl stop blessh-server",
+        ("restart", false) => "sudo systemctl restart blessh-server",
+        ("start", true) => "blesshctl enable",
+        ("stop", true) => "blesshctl disable",
+        ("restart", true) => "nohup brew services restart blessh >/dev/null 2>&1 &",
+        _ => return None,
+    })
+}
+
 /// What `blesshctl` says to a word that is none of its commands: most
-/// likely the name of a server.
+/// likely the name of a server, or what systemctl would be told.
 pub fn no_such_command(word: &str) -> String {
     let mut msg = format!("blesshctl: no such command: {word} (blesshctl --help lists them)");
-    if !word.is_empty() && !word.starts_with('-') {
+    if let Some(command) = system_command(word, cfg!(target_os = "macos")) {
+        msg.push_str(&format!("\n  to {word} the server: {command}"));
+    } else if !word.is_empty() && !word.starts_with('-') {
         msg.push_str(&format!("\n  to connect to a server: blessh {word}"));
     }
     msg
@@ -642,6 +659,22 @@ mod tests {
         for word in ["", "--gatt"] {
             assert!(!no_such_command(word).contains("to connect"), "{word:?}");
         }
+    }
+
+    #[test]
+    fn what_the_system_does_to_the_server_is_named() {
+        for word in ["start", "stop", "restart"] {
+            let command = format!("sudo systemctl {word} blessh-server");
+            assert_eq!(system_command(word, false), Some(command.as_str()));
+            assert!(system_command(word, true).is_some_and(|c| !c.contains("systemctl")));
+            let says = no_such_command(word);
+            assert!(
+                says.contains(&format!("\n  to {word} the server: ")),
+                "{says}"
+            );
+            assert!(!says.contains("to connect"), "{says}");
+        }
+        assert_eq!(system_command("my-pi", false), None);
     }
 
     #[test]
