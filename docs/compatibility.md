@@ -136,8 +136,7 @@ These stay as they are from blessh 0.5.0 on; more may be added:
   `proxy <server>`.
 * **`blesshctl status`** ends with 0 when it finds nothing that keeps clients
   out, else with 3. On Linux ask as root: without root sshd's configuration
-  and host keys are not checked. On a Mac 0 says that the server runs and its
-  sshd job is there, and nothing about Bluetooth.
+  and host keys are not checked.
 * **`blesshctl scan`** with `--format tsv` or `json` gives `name`, `rssi` and
   `id` for each server ([scan output](client.md#scan-output)); in `tsv` new
   fields come after them. `--timeout` is in seconds, 0 for no end. It ends
