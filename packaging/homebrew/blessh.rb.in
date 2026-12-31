@@ -67,7 +67,8 @@ class Blessh < Formula
         blesshctl enable     # asks for sudo once
         blesshctl disable    # stops the server and removes its sshd setup
       Remote Login does not need to be on.
-      The server restarts itself after an upgrade. Do not run `brew services
+      The server restarts itself after an upgrade; `blesshctl status` says
+      whether there is something left to do. Do not run `brew services
       restart blessh` in a session over Bluetooth: it stops the server and ends
       with the session, before it has started the server again.
     EOS

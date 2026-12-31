@@ -459,8 +459,10 @@ Finding a server, and `ssh_config`:
   works.
 * On Linux a scan on the client machine can end a running session about
   30 s later, when the server keeps advertising while connected
-  (Raspberry Pi boards do): another `blessh` looking for a server,
-  `bluetoothctl scan on`, a desktop's Bluetooth settings. bluetoothd
+  (Raspberry Pi boards and Macs do): the list, `blesshctl scan`, a
+  `blessh` looking for another server, `bluetoothctl scan on`, a desktop's
+  Bluetooth settings. One more `blessh` to the server of the running
+  session does not scan. bluetoothd
   drops a device it did not connect itself 30 s after a scan last saw
   it. `TemporaryTimeout = 0` in the `[General]` section of
   `/etc/bluetooth/main.conf`, then `sudo systemctl restart bluetooth`,
