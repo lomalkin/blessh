@@ -34,6 +34,8 @@ const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const PLIST_TEMPLATE: &str = include_str!("../../../packaging/macos/org.blessh.sshd.plist");
 const SSHD_CONFIG_TEXT: &str = include_str!("../../../packaging/macos/sshd_config");
 const FORMULA: &str = "blessh";
+/// How long macOS may take to say whether Bluetooth is on.
+const BLUETOOTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the Bluetooth permission prompt may wait for an answer.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -152,22 +154,15 @@ fn disable() -> Result<(), String> {
 fn status() -> i32 {
     use crate::report::{check, info, Level};
     let running = service_pid();
+    let mut bluetooth = false;
     if logged_in() {
-        match corebluetooth::permission() {
-            Permission::Allowed => check("Bluetooth", "allowed", Level::Ok, ""),
-            Permission::Undecided => check(
-                "Bluetooth",
-                "not decided yet",
-                Level::Note,
-                "blesshctl enable asks",
-            ),
-            Permission::Denied => check(
-                "Bluetooth",
-                "denied",
-                Level::Fail,
-                "System Settings, Privacy & Security, Bluetooth",
-            ),
-        }
+        let (line, usable) = bluetooth_check(
+            corebluetooth::permission(),
+            || corebluetooth::is_on(BLUETOOTH_TIMEOUT),
+            running.is_some(),
+        );
+        println!("{line}");
+        bluetooth = usable;
         match running {
             Some(Some(pid)) => check("Server", &format!("running (pid {pid})"), Level::Ok, ""),
             Some(None) => check(
@@ -242,7 +237,7 @@ fn status() -> i32 {
             &prefix.join("var/log/blessh.log").display().to_string(),
         );
     }
-    if matches!(running, Some(Some(_))) && sshd {
+    if bluetooth && matches!(running, Some(Some(_))) && sshd {
         0
     } else {
         3
@@ -282,7 +277,16 @@ fn brew() -> Option<PathBuf> {
 /// decided: the service could not answer the prompt in the background.
 fn check_bluetooth() -> Result<(), String> {
     match corebluetooth::permission() {
-        Permission::Allowed => Ok(()),
+        // Homebrew's words for a server that ends at once say nothing.
+        Permission::Allowed => match corebluetooth::is_on(BLUETOOTH_TIMEOUT) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(
+                "Bluetooth is off: switch it on in System Settings, Bluetooth, \
+                              then run this again"
+                    .into(),
+            ),
+            Err(e) => Err(e.to_string()),
+        },
         Permission::Denied => Err(
             "blessh may not use Bluetooth: allow it in System Settings, Privacy & Security, \
              Bluetooth, then run this again"
@@ -314,6 +318,43 @@ fn starts_at_login() -> bool {
             .join(format!("{label}.plist"))
             .exists()
     })
+}
+
+/// The line of Bluetooth, and whether a server can use it. Without it a
+/// server that is `started` ends and is started again, over and over, and can
+/// look as if it ran.
+fn bluetooth_check(
+    permission: Permission,
+    is_on: impl FnOnce() -> io::Result<bool>,
+    started: bool,
+) -> (String, bool) {
+    use crate::report::{check_line, Level};
+    let line = |state: &str, level, hint: &str| check_line("Bluetooth", state, level, hint);
+    match permission {
+        Permission::Allowed => match is_on() {
+            Ok(true) => (line("on, allowed", Level::Ok, ""), true),
+            Ok(false) => (
+                line("off", Level::Fail, "System Settings, Bluetooth"),
+                false,
+            ),
+            Err(e) => (line("not usable", Level::Fail, &e.to_string()), false),
+        },
+        Permission::Undecided => {
+            let level = if started { Level::Fail } else { Level::Note };
+            (
+                line("not decided yet", level, "blesshctl enable asks"),
+                false,
+            )
+        }
+        Permission::Denied => (
+            line(
+                "denied",
+                Level::Fail,
+                "System Settings, Privacy & Security, Bluetooth",
+            ),
+            false,
+        ),
+    }
 }
 
 /// The line of the sshd job. Without the job a server that is set up runs
@@ -496,6 +537,24 @@ mod tests {
         assert!(server.contains("stopped") && server.contains("FAIL"));
         let [_, server] = logged_out_checks(false);
         assert!(server.contains("off") && server.contains("NOTE"));
+    }
+
+    #[test]
+    fn a_server_needs_bluetooth_on_and_allowed() {
+        let never = || -> io::Result<bool> { panic!("asked without the permission") };
+        let (line, usable) = bluetooth_check(Permission::Allowed, || Ok(true), true);
+        assert!(line.contains("OK") && usable);
+        let (line, usable) = bluetooth_check(Permission::Allowed, || Ok(false), true);
+        assert!(line.contains("off") && line.contains("FAIL") && !usable);
+        let gone = || Err(io::Error::other("this machine has no Bluetooth LE"));
+        let (line, usable) = bluetooth_check(Permission::Allowed, gone, true);
+        assert!(line.contains("no Bluetooth LE") && line.contains("FAIL") && !usable);
+        let (line, usable) = bluetooth_check(Permission::Denied, never, true);
+        assert!(line.contains("denied") && line.contains("FAIL") && !usable);
+        for (started, level) in [(true, "FAIL"), (false, "NOTE")] {
+            let (line, usable) = bluetooth_check(Permission::Undecided, never, started);
+            assert!(line.contains(level) && !usable, "{line}");
+        }
     }
 
     #[test]
