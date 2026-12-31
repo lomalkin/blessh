@@ -87,7 +87,8 @@ work, and not start at the next login.
 BLE sessions reach sshd from 127.0.0.1, so a `Match Address 127.0.0.1`
 block in the system configuration applies to them.
 
-`disable` stops the service and removes the launchd job; `/etc/blessh`
+`disable` stops the service, which ends every BLE session, also the one you
+type it in, and removes the launchd job; `/etc/blessh`
 (the sshd configuration and the name file) stays until removed by hand.
 
 ## The Bluetooth permission

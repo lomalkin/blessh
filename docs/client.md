@@ -386,8 +386,9 @@ Finding a server, and `ssh_config`:
   nor one whose controller does not advertise while another client is
   connected; `blessh <name>` still reaches the first.
 * On Linux the list and `blesshctl scan` show what bluetoothd knows. A
-  server it has not heard since its link dropped is missing until it
-  advertises again, and after an earlier connection the name shown may be
+  server you had a session with can be missing for as long as you keep
+  looking: wait a minute before the next look, or connect by its name, which
+  works at once. After an earlier connection the name shown may be
   the server's Bluetooth device name instead of the one it advertises.
 * A server name that is also a `Host` in `~/.ssh/config` gets that
   entry's settings over BLE too.

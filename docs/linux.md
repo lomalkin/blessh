@@ -164,7 +164,13 @@ blesshctl enable                    # on again
 sudo apt purge blessh               # remove the client and the server
 ```
 
-Upgrades restart a server that is on, which ends the active BLE sessions.
+`stop`, `disable` and `purge` end the BLE sessions, also the one you type
+them in, and Bluetooth is no way in from then on: have another one.
+
+Upgrades restart a server that is on, which ends the active BLE sessions. In
+such a session upgrade with `apt` or the installation script, which finish the
+work all the same. `dpkg -i` ends with the session and leaves the package half
+configured; the server works, and `sudo dpkg --configure -a` completes it.
 
 ## Requirements
 

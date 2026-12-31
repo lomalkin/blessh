@@ -120,7 +120,7 @@ blessh
 
 ```
 journalctl -u blessh-server | grep 'session '
-journalctl -u 'blessh-session@*' --grep '<session id>'   # names the unit
+journalctl -u 'blessh-session@*' --grep '<session id>' -o with-unit   # names the unit
 journalctl -u 'blessh-session@<n>-…'                      # that session's sshd lines
 ```
 
