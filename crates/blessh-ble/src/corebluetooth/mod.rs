@@ -75,6 +75,24 @@ pub fn ask_permission(timeout: Duration) -> io::Result<()> {
     central::Central::new(timeout).map(drop)
 }
 
+/// Whether Bluetooth is on, an error saying what is wrong. Only with the
+/// permission: without it macOS would ask for it.
+pub fn is_on(timeout: Duration) -> io::Result<bool> {
+    match central::Central::new(timeout) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The error of a manager when Bluetooth is switched off.
+pub(crate) fn off() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "Bluetooth is off; switch it on in System Settings, Bluetooth",
+    )
+}
+
 /// Why Bluetooth did not come up in time: the system's permission prompt
 /// is the usual reason for a command-line tool.
 pub(crate) fn not_powered_on() -> String {
