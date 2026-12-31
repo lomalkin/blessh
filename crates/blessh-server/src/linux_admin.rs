@@ -31,7 +31,7 @@ const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const MAIN_CONF: &str = "/etc/bluetooth/main.conf";
 const ECRED: &str = "/sys/module/bluetooth/parameters/enable_ecred";
 const RADIOS_DOC: &str =
-    "https://github.com/lomalkin/blessh/blob/dev/docs/linux.md#bluetooth-blocked-at-start";
+    "https://github.com/lomalkin/blessh/blob/main/docs/linux.md#bluetooth-blocked-at-start";
 
 #[derive(Parser, Debug)]
 struct Args {}

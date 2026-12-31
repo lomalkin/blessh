@@ -1,6 +1,6 @@
 # blessh - SSH over Bluetooth Low Energy
 
-[![CI](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml/badge.svg)](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml)
+[![CI of the branch dev](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml/badge.svg?branch=dev)](https://github.com/lomalkin/blessh/actions/workflows/blessh.yml?query=branch%3Adev)
 [![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](LICENSE)
 
 `blessh alice@my-pi` opens an SSH session on a device nearby: no network,

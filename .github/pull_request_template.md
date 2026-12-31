@@ -1,4 +1,5 @@
-<!-- What changes and why. One fix or one feature. -->
+<!-- What changes and why. One fix or one feature. main or dev as the base,
+     as you like: we move it to dev, where it is merged. -->
 
 Checked:
 <!-- the checks you ran; hardware and systems you tried it on -->

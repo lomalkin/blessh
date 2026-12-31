@@ -68,6 +68,8 @@ class Blessh < Formula
   end
 
   test do
+    # A release candidate: 0.5.0.rc1 in the file name, 0.5.0~rc1 in the program.
+    version = self.version.to_s.sub(".rc", "~rc")
     assert_match "blessh #{version}", shell_output("#{bin}/blessh --version")
     assert_match "blessh #{version}", shell_output("#{libexec}/blessh --version")
     assert_match "blessh server", shell_output("#{bin}/blessh server --help")
