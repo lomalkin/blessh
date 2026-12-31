@@ -49,7 +49,10 @@ BLE sessions get the system's SSH settings and host keys (the same
 fingerprint as Remote Login); Remote Login does not have to be on, and
 nothing is opened to the network. Settings for BLE sessions only go above
 the `Include` line in `/etc/blessh/sshd_config`; the file sets `SetEnv
-BLESSH=1` there, so a session can tell that it came over BLE. Nothing of
+BLESSH=1` there, so a session can tell that it came over BLE. sshd takes
+only the first `SetEnv` line it reads, so one in the system's configuration
+has no effect in BLE sessions: add its variables to the line in
+`/etc/blessh/sshd_config` (`SetEnv BLESSH=1 NAME=value`). Nothing of
 blessh runs as root, so `brew upgrade` needs no sudo; a running server
 restarts itself with the new version once no session is open. An upgrade
 does not touch the launchd job or `/etc/blessh/sshd_config`: Homebrew has no

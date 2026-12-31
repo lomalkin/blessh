@@ -21,7 +21,6 @@ use std::{
 };
 
 use blessh_ble::corebluetooth::{self, Permission};
-use clap::Parser;
 
 use crate::{
     macos::{server_name, valid, NAME_FILE, SSHD_PORT},
@@ -40,11 +39,8 @@ const BLUETOOTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the Bluetooth permission prompt may wait for an answer.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Parser, Debug)]
-struct Args {}
-
 pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
-    let _ = Args::parse_from(argv);
+    crate::no_options(cmd, argv);
     // SAFETY: no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!(
