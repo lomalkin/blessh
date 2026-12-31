@@ -104,6 +104,11 @@ struct Args {
     /// included.
     #[arg(long, default_value_t = channel::HANDSHAKE_SECS)]
     channel_handshake_timeout: u64,
+    /// Milliseconds the echo of a channel's probe may wait for the whole
+    /// probe, 0 for an echo of what arrives as it arrives (default: 1000 on
+    /// an adapter on a serial line, else 0).
+    #[arg(long, value_name = "MS", hide = true)]
+    echo_wait: Option<u64>,
     /// Advertise as discoverable, so that the server also appears in the
     /// Bluetooth device lists of phones and computers; blessh clients find
     /// it either way.
@@ -741,6 +746,27 @@ async fn data_length_extension(adapter: &str) -> Option<bool> {
     }
 }
 
+/// How long the echo of a probe waits for the whole probe. On a serial line
+/// (UART), as on many Raspberry Pi boards, Linux can lose bytes on their way
+/// to the controller while others come in from it, and the controller then
+/// stops. The probe and its echo together are such traffic, at every login.
+fn echo_wait(adapter: &str) -> Duration {
+    let serial = blessh_ble::hci::index(adapter)
+        .ok_or_else(|| io::Error::other("no HCI index in its name"))
+        .and_then(blessh_ble::hci::on_serial_line);
+    match serial {
+        Ok(true) => {
+            debug!("adapter {adapter}: on a serial line, the echo waits for the whole probe");
+            channel::ECHO_WAIT
+        }
+        Ok(false) => Duration::ZERO,
+        Err(e) => {
+            debug!("adapter {adapter}: cannot tell whether it is on a serial line: {e}");
+            Duration::ZERO
+        }
+    }
+}
+
 async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error>> {
     let session = bluer::Session::new().await?;
     let adapter = wait_adapter(&session, args.adapter.as_deref()).await?;
@@ -786,6 +812,9 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
     let psms: Vec<u16> = listeners.iter().map(|(_, p, _)| *p).collect();
     let psm = psms.first().copied();
     let psm_mtu: Vec<u16> = listeners.iter().map(|(_, _, m)| *m).collect();
+    let echo_wait = args
+        .echo_wait
+        .map_or_else(|| echo_wait(adapter.name()), Duration::from_millis);
     let no_dle = !data_length_extension(adapter.name()).await.unwrap_or(true);
 
     let info_name = name.clone();
@@ -941,7 +970,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn std::error::Error
                 sessions.clone(),
                 shutdown_rx.clone(),
             );
-            tokio::spawn(accept_loop(l, adapter, args, sessions, shutdown))
+            tokio::spawn(accept_loop(l, adapter, args, echo_wait, sessions, shutdown))
         })
         .collect();
     tokio::pin!(rx_control, tx_control, adapter_events);
@@ -1503,6 +1532,7 @@ async fn accept_loop(
     listener: StreamListener,
     adapter: Adapter,
     args: Args,
+    echo_wait: Duration,
     sessions: Shared,
     shutdown: watch::Receiver<bool>,
 ) {
@@ -1513,7 +1543,7 @@ async fn accept_loop(
                 let guard = ChannelGuard::new(&sessions, peer.addr, &adapter, &shutdown);
                 let (args, sessions, shutdown) = (args.clone(), sessions.clone(), shutdown.clone());
                 tokio::spawn(async move {
-                    run_l2cap_session(stream, peer, args, sessions, shutdown).await;
+                    run_l2cap_session(stream, peer, args, echo_wait, sessions, shutdown).await;
                     drop(guard);
                 });
             }
@@ -1532,6 +1562,7 @@ async fn run_l2cap_session(
     mut stream: Channel,
     peer: SocketAddr,
     args: Args,
+    echo_wait: Duration,
     sessions: Shared,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -1597,7 +1628,7 @@ async fn run_l2cap_session(
         }
     };
     let deadline = opened + Duration::from_secs(args.channel_handshake_timeout);
-    if let Err(e) = channel::accept_until(&mut stream, &hello, deadline).await {
+    if let Err(e) = channel::accept_until(&mut stream, &hello, echo_wait, deadline).await {
         info!("{addr}: session {id}: channel handshake failed: {e}");
         return;
     }

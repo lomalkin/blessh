@@ -134,7 +134,8 @@ timeouts, the session limit. The numbers that protocol.md gives a meaning
 between the two sides are part of it: 23 and 64 bytes for a receive MTU,
 the first four channels, the largest options and probe, the 10 and 30
 seconds a server gives the handshake of a channel, the 3 seconds within which
-a client expects its reply, the 2 seconds a server leaves the close to the
+a client expects its reply, the second for which a server may hold the echo of
+the probe back, the 2 seconds a server leaves the close to the
 client, and the 30 seconds after which a link without a channel may be
 disconnected; a server that is not short of links may be more patient, not
 less.

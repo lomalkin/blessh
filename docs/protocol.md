@@ -545,12 +545,15 @@ option = type:u8 len:u8 value
   send 2048, about the size of an SSH key exchange init, the first large
   message of a session. The server sends its reply as soon as it has read
   the hello's header and options, and well within the 3 seconds after which
-  a client takes the channel for stalled; then it writes back every probe
-  byte as it arrives, before anything of the SSH session: it does not wait
-  for the whole probe, and the echo comes in pieces of any size, whatever
-  arrived at the server at a time. So the client MUST read the reply and
-  the echo while it still sends the probe: a server that cannot write its
-  echo stops reading. The client sends nothing after the probe until the
+  a client takes the channel for stalled; then it writes back the probe,
+  before anything of the SSH session. It writes back every byte as it
+  arrives, or it MAY hold the echo back until the whole probe is in, for at
+  most 1 second after its reply: when that is over, it writes back what has
+  arrived, and the rest as it arrives. The echo comes in pieces of any
+  size. So the client MUST read the reply and the echo while it still sends
+  the probe, since a server that cannot write its echo stops reading, and
+  it MUST NOT wait for a part of the echo before it sends the rest of the
+  probe. The client sends nothing after the probe until the
   whole echo has arrived; then SSH starts, and what comes after the last
   byte of the echo, in the same SDU too, belongs to it.
 
@@ -659,8 +662,8 @@ The handshake shows that the channel carries data both ways before SSH
 starts; without it, a stalled channel looks like a hung login. The probe
 goes out in SDUs as large as the client's stack makes them, up to the
 server's receive MTU. The echo has no sizes of its own: the server writes
-back what arrives as it arrives, so the SDUs of the echo are about as
-large as the pieces in which the probe reached the server, and at most the
+back the pieces in which the probe reached it, at once or held back, so the
+SDUs of the echo are about as large as those pieces, and at most the
 client's receive MTU. The handshake therefore does not prove that large
 SDUs pass from the server to the client, and with a short probe it does
 not prove it for the other direction either. It caught the stalls that
@@ -673,6 +676,15 @@ of the small size pass both ways, and nothing about larger ones in the
 direction that is not small. The GATT stream has no probe: that it does
 not stall where a channel does is an assumption, which nothing seen so far
 contradicts.
+
+Platform notes: the Linux server in this repository holds the echo back when
+its adapter is on a serial line (UART), as on many Raspberry Pi boards, and
+nowhere else. There Linux can lose bytes on their way to the controller
+while others come in from it, and the controller then stops until it is
+reset; a probe and its echo under way at the same time are such traffic, at
+every login. What it costs: the echo starts later, by the time the probe
+takes, and a channel that stops in the middle of the probe is found up to 1
+second later.
 
 Test vectors (version 1, a 4-byte probe `abcd`; real clients send 2048
 bytes):

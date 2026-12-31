@@ -30,6 +30,11 @@ pub const DEFAULT_PROBE: u16 = 2048;
 /// How long a whole handshake may take, on either side: the stall timeout
 /// alone does not bound a peer that keeps sending a byte now and then.
 pub const HANDSHAKE_SECS: u64 = 30;
+/// How long a server that holds the echo back waits for the whole probe,
+/// from its reply on (docs/protocol.md, "Channel handshake"). A client
+/// takes a channel for stalled after 3 seconds without a byte: what is left
+/// of them is for the first piece of the echo on a slow link.
+pub const ECHO_WAIT: Duration = Duration::from_secs(1);
 /// Largest options block.
 pub const MAX_OPTIONS: u16 = 1024;
 /// Header length of a hello and of a reply.
@@ -460,18 +465,25 @@ pub async fn refuse_version<S: AsyncRead + AsyncWrite + Unpin>(
 pub async fn accept_until<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut S,
     hello: &Header,
+    echo_wait: Duration,
     deadline: tokio::time::Instant,
 ) -> io::Result<()> {
-    tokio::time::timeout_at(deadline, accept(s, hello))
+    tokio::time::timeout_at(deadline, accept(s, hello, echo_wait))
         .await
         .unwrap_or_else(|_| Err(timed_out("not finished in time")))
 }
 
-/// Server side, second half: accepts the session and echoes the probe as it
-/// arrives. The SSH connection follows on the same stream.
+/// Server side, second half: accepts the session and echoes the probe. The
+/// SSH connection follows on the same stream.
+///
+/// The echo waits until the whole probe is in, but not longer than
+/// `echo_wait` after the reply: then what has arrived goes back, and the
+/// rest as it arrives. With an `echo_wait` of zero all of it goes back as it
+/// arrives. Either way it is written in the pieces in which it was read.
 pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut S,
     hello: &Header,
+    echo_wait: Duration,
 ) -> io::Result<()> {
     if !hello.is_spoken() {
         return Err(invalid("a version that is not spoken here"));
@@ -479,17 +491,34 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     s.write_all(&header(hello.version, ACCEPTED, hello.probe, &[]))
         .await?;
     s.flush().await?;
+    let until = tokio::time::Instant::now() + echo_wait;
+    let mut waiting = !echo_wait.is_zero();
+    let mut held: Vec<Vec<u8>> = Vec::new();
     let mut left = hello.probe as usize;
     let mut buf = vec![0u8; 1024];
     while left > 0 {
         let want = buf.len().min(left);
-        let n = s.read(&mut buf[..want]).await?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+        let read = s.read(&mut buf[..want]);
+        let arrived = if waiting {
+            tokio::time::timeout_at(until, read).await.ok()
+        } else {
+            Some(read.await)
+        };
+        match arrived.transpose()? {
+            Some(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Some(n) => {
+                held.push(buf[..n].to_vec());
+                left -= n;
+            }
+            None => waiting = false,
         }
-        s.write_all(&buf[..n]).await?;
-        s.flush().await?;
-        left -= n;
+        if waiting && left > 0 {
+            continue;
+        }
+        for piece in held.drain(..) {
+            s.write_all(&piece).await?;
+            s.flush().await?;
+        }
     }
     Ok(())
 }
@@ -507,7 +536,7 @@ mod tests {
         let hello = read_hello(&mut s).await?;
         match refuse_with {
             Some(r) => refuse(&mut s, &hello, REFUSED, r).await?,
-            None => accept(&mut s, &hello).await?,
+            None => accept(&mut s, &hello, Duration::ZERO).await?,
         }
         // Then SSH: one line each way.
         if refuse_with.is_none() {
@@ -734,7 +763,7 @@ mod tests {
         c.write_all(&hello).await.unwrap();
         let h = read_hello(&mut s).await.unwrap();
         assert_eq!(h.options, vec![(200, b"future".to_vec())]);
-        accept(&mut s, &h).await.unwrap();
+        accept(&mut s, &h, Duration::ZERO).await.unwrap();
         let reply = read_header(&mut c).await.unwrap();
         assert_eq!(
             (reply.version, reply.code, reply.probe),
@@ -826,7 +855,7 @@ mod tests {
             let (mut c, mut s) = tokio::io::duplex(4096);
             c.write_all(&header(7, 0, probe, &[])).await.unwrap();
             let hello = read_hello(&mut s).await.unwrap();
-            assert!(accept(&mut s, &hello).await.is_err());
+            assert!(accept(&mut s, &hello, Duration::ZERO).await.is_err());
             refuse_version(&mut s, &hello).await.unwrap();
             let reply = read_header(&mut c).await.unwrap();
             assert_eq!(
@@ -1105,13 +1134,157 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         });
-        let e = accept_until(&mut s, &hello, started + LONG)
+        let e = accept_until(&mut s, &hello, ECHO_WAIT, started + LONG)
             .await
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert_eq!(started.elapsed(), LONG);
         drop(s);
         slow.await.unwrap();
+    }
+
+    /// The writing half of a server's channel: the time and the length of
+    /// every write, which on a channel is an SDU.
+    #[derive(Clone, Default)]
+    struct Writes(std::sync::Arc<std::sync::Mutex<Vec<(tokio::time::Instant, usize)>>>);
+
+    impl AsyncWrite for Writes {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let now = tokio::time::Instant::now();
+            self.0.lock().unwrap().push((now, buf.len()));
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// When and in what pieces a server with this `echo_wait` writes, in
+    /// milliseconds from its reply on, while a probe of 1000 bytes arrives
+    /// in pieces of 250, one every `gap`.
+    async fn writes(echo_wait: Duration, gap: Duration) -> Vec<(u128, usize)> {
+        let (mut c, r) = tokio::io::duplex(4096);
+        let writes = Writes::default();
+        let mut s = tokio::io::join(r, writes.clone());
+        c.write_all(&header(1, 0, 1000, &[])).await.unwrap();
+        let hello = read_hello(&mut s).await.unwrap();
+        tokio::spawn(async move {
+            for piece in probe_bytes(1000).chunks(250) {
+                tokio::time::sleep(gap).await;
+                c.write_all(piece).await.unwrap();
+            }
+            std::future::pending::<()>().await;
+        });
+        accept(&mut s, &hello, echo_wait).await.unwrap();
+        let w = writes.0.lock().unwrap();
+        let ms = |t: tokio::time::Instant| (t - w[0].0).as_millis();
+        w.iter().map(|(t, n)| (ms(*t), *n)).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_echo_waits_for_the_whole_probe() {
+        let gap = Duration::from_millis(100);
+        assert_eq!(
+            writes(Duration::ZERO, gap).await,
+            [
+                (0, HEADER_LEN),
+                (100, 250),
+                (200, 250),
+                (300, 250),
+                (400, 250)
+            ]
+        );
+        // The reply at once, then the echo in the same pieces.
+        assert_eq!(
+            writes(ECHO_WAIT, gap).await,
+            [
+                (0, HEADER_LEN),
+                (400, 250),
+                (400, 250),
+                (400, 250),
+                (400, 250)
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_echo_of_a_slow_probe_waits_only_so_long() {
+        assert_eq!(
+            writes(ECHO_WAIT, Duration::from_millis(400)).await,
+            [
+                (0, HEADER_LEN),
+                (1000, 250),
+                (1000, 250),
+                (1200, 250),
+                (1600, 250)
+            ]
+        );
+        // Nothing arrived while it waited.
+        assert_eq!(
+            writes(ECHO_WAIT, Duration::from_millis(1500)).await,
+            [
+                (0, HEADER_LEN),
+                (1500, 250),
+                (3000, 250),
+                (4500, 250),
+                (6000, 250)
+            ]
+        );
+    }
+
+    /// A server that waits, and a client whose probe is lost after `passes`
+    /// bytes of what it sends: how long the client takes to notice, and how
+    /// much of the echo it had.
+    async fn lost_after(passes: usize, echo_wait: Duration) -> (Duration, usize) {
+        let (mut c, link) = tokio::io::duplex(8192);
+        let (link2, mut s) = tokio::io::duplex(8192);
+        tokio::spawn(async move {
+            let hello = read_hello(&mut s).await?;
+            accept(&mut s, &hello, echo_wait).await
+        });
+        tokio::spawn(async move {
+            let (mut from_c, mut to_c) = tokio::io::split(link);
+            let (mut from_s, mut to_s) = tokio::io::split(link2);
+            let up = async {
+                let mut some = vec![0; passes];
+                from_c.read_exact(&mut some).await?;
+                to_s.write_all(&some).await?;
+                tokio::io::copy(&mut from_c, &mut tokio::io::sink()).await
+            };
+            let _ = tokio::join!(up, tokio::io::copy(&mut from_s, &mut to_c));
+        });
+        let started = tokio::time::Instant::now();
+        match client(&mut c, VERSION, DEFAULT_PROBE, STALL, LONG).await {
+            Err(ClientError::Stalled { echoed, .. }) => (started.elapsed(), echoed),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A stall is found as soon as without the wait when nothing of the
+    /// probe arrives, and at most the wait later when it stops in the middle.
+    #[tokio::test(start_paused = true)]
+    async fn a_stall_is_found_while_the_echo_waits() {
+        for wait in [Duration::ZERO, ECHO_WAIT] {
+            assert_eq!(lost_after(0, wait).await, (STALL, 0));
+            assert_eq!(lost_after(HEADER_LEN, wait).await, (STALL, 0));
+            assert_eq!(
+                lost_after(HEADER_LEN + 500, wait).await,
+                (wait + STALL, 500)
+            );
+        }
     }
 
     /// Bytes from a peer in every shape: neither side panics or hangs, and

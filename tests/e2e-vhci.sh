@@ -22,6 +22,9 @@
 # link drops. WirePlumber does (BLE MIDI), in a desktop session or in the
 # display manager's greeter: stop it for the run (docs/client.md, "Linux").
 #
+# SERVER_ARGS adds arguments to the daemon's: '--echo-wait 1000' tests the
+# handshake as it is on an adapter on a serial line, which these are not.
+#
 # DAEMON_USER=<user> runs the daemon as that user (through sudo) to test the
 # D-Bus policy: install packaging/linux/dbus.conf with _blessh replaced by
 # that user into the bus configuration first. The test then also checks
@@ -65,7 +68,7 @@ forget_devices
 systemd-socket-activate -l "$T/session.sock" --inetd -a "$BIN/blessh" server session -- /usr/sbin/sshd -i -f "$T/sshd_config" -E "$T/sshd.log" \
     > "$T/socket-activate.log" 2>&1 &
 SA=$!
-DAEMON_ARGS="--adapter $SERVER_HCI --name vhci-server --session-socket $T/session.sock --host-key $T/hostkey.pub --max-sessions 2"
+DAEMON_ARGS="--adapter $SERVER_HCI --name vhci-server --session-socket $T/session.sock --host-key $T/hostkey.pub --max-sessions 2 ${SERVER_ARGS:-}"
 if [ -n "${DAEMON_USER:-}" ]; then
     cp "$BIN/blessh" "$T/"
     sleep 1
