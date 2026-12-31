@@ -46,7 +46,10 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
 Upgrades restart a server that is on, which ends the active BLE
-sessions, and print its status.
+sessions, and print its status. If a release changes
+`/etc/blessh/sshd_config` and you have edited yours, `apt` asks which one to
+keep; the installer script keeps yours and leaves the new one beside it as
+`sshd_config.dpkg-dist`.
 
 ## Server settings
 

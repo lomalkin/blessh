@@ -345,6 +345,24 @@ PATH="$T/bin:$PATH" sh "$T/install.sh" > "$T/out" 2>&1 && ! grep -q 'to serve th
 check "installer without --server does not offer to turn on a server that is on" $?
 rmdir /run/systemd/system
 
+# A later release with another /etc/blessh/sshd_config, where the
+# administrator has edited his (above): his stays, and dpkg finishes.
+mkdir "$T/next"
+dpkg-deb -R "$DEB" "$T/tree"
+sed -i 's/^Version: .*/Version: 99.0.0-1/' "$T/tree/DEBIAN/control"
+echo '# changed in a later release' >> "$T/tree/etc/blessh/sshd_config"
+dpkg-deb -b "$T/tree" "$T/next/blessh_99.0.0-1_$(dpkg --print-architecture).deb" > /dev/null
+"$SRC/packaging/linux/render-install.sh" "$T/next" > "$T/next.sh"
+cp /etc/blessh/sshd_config "$T/edited"
+BLESSH_BASE="$T/next" sh "$T/next.sh" --server > "$T/out" 2>&1 < /dev/null
+[ "$(dpkg-query -W -f '${Version} ${Status}' blessh)" = '99.0.0-1 install ok installed' ] && [ -z "$(dpkg --audit)" ]
+check "an upgrade over an edited sshd_config, changed in the package too, is complete" $?
+grep -q '^AllowGroups blessh' "$T/edited" && cmp -s "$T/edited" /etc/blessh/sshd_config &&
+    grep -q '^# changed in a later release$' /etc/blessh/sshd_config.dpkg-dist
+check "... and leaves the file as the administrator has it" $?
+grep -q 'turning the server on' "$T/out" && blesshctl run --print-name > /dev/null && [ "$(ble allowgroups)" = blessh ]
+check "... and the installer goes on to turn the server on" $?
+
 apt-get purge -y blessh > "$T/purge.log" 2>&1 || { cat "$T/purge.log"; exit 1; }
 [ ! -e /etc/blessh ] && [ ! -e /etc/default/blessh ] && [ ! -e /usr/bin/blessh ] && [ ! -e /usr/bin/blesshctl ]
 check "purge removes the program and the configuration" $?
