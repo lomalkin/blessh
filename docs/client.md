@@ -347,7 +347,7 @@ to do.
   with the setting `blessh` uses one of 16, with
   `-o ObscureKeystrokeTiming=no` none of 16. Pastes, transfers and now and
   then a login can still hang the controller: of 400 logins from a phone to a
-  Zero 2 W with a server of 0.5.0 four did, with one of 0.4.0 fourteen.
+  Zero 2 W four did, and fourteen before 0.5.0's change to the login.
 * **The Intel Wireless 7265 can stop carrying data** while everything shows
   it as working. Switch the adapter off and on, or use another one
   ([hardware.md](hardware.md#what-to-know-about-the-devices)).
