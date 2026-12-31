@@ -12,7 +12,8 @@ not done until these pass.
 | Check | How |
 |---|---|
 | Formatting, lints | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` |
-| Protocol state machine, relay, preamble, client argument parsing; the server list on a pseudo-terminal with a fake scanner and ssh (keys, ssh's arguments, the terminal restored, the scan ended) | `cargo test` |
+| No command by its name from before 0.5.0 in any file; the exceptions are listed in the script | `tests/old-words.py` |
+| Protocol state machine, relay, preamble, client argument parsing, servers named like commands; the server list on a pseudo-terminal with a fake scanner and ssh (keys, ssh's arguments, the terminal restored, the scan ended) | `cargo test` |
 | OpenSSH ↔ BleStream ↔ `sshd -i`, MTU 20/185/512, packet reordering, 300 KB each way, PTY; session socket with `blesshctl session` | `tests/e2e-loopback.sh` |
 | Licences, sources, RustSec advisories (main and fuzz crate) | `cargo deny check` (`deny.toml`) |
 | Fuzzing smoke test, 30 s per target | job `fuzz-smoke` (`cargo +nightly fuzz run --fuzz-dir tests/fuzz …`) |

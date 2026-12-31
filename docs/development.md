@@ -25,6 +25,7 @@ Details of each component: [architecture.md](architecture.md).
 
 ```
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
+tests/old-words.py                      # no command by its name from before 0.5.0
 cargo test                              # protocol, relay, client and server unit tests
 cargo build && tests/e2e-loopback.sh    # ssh ↔ simulated BLE ↔ sshd -i, no radio needed
 tests/e2e-vhci.sh                       # both transports over BlueZ with btvirt (root; testing.md)
