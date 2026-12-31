@@ -8,16 +8,16 @@ the client: [client.md](client.md); Linux: [linux.md](linux.md).
 
 ```
 brew install lomalkin/tap/blessh
-blessh server enable     # asks for the Bluetooth permission and sudo once
-blessh server status
-blessh server disable    # stops it and removes the sshd job (sudo)
+blesshctl enable         # asks for the Bluetooth permission and sudo once
+blesshctl status
+blesshctl disable        # stops it and removes the sshd job (sudo)
 ```
 
 Run these as the user whose session serves Bluetooth, without sudo:
 macOS grants Bluetooth to logged-in users only, so the server runs in that
 user's session and is reachable only while the user is logged in. A
 locked screen does not end the session; a logout does: macOS stops the
-server, `blessh server status` then says that nobody is logged in, and
+server, `blesshctl status` then says that nobody is logged in, and
 the server starts again at the next login.
 
 A Mac that sleeps does not serve. Bluetooth goes away at every sleep
@@ -41,10 +41,9 @@ later. Android 7 to 9 cannot connect to it.
    system's `sshd -i -f /etc/blessh/sshd_config` for every connection to
    127.0.0.1 port 22022, and that configuration, which includes
    `/etc/ssh/sshd_config`. It creates the host keys if Remote Login was
-   never on, and removes what a build from before the first release
-   installed.
+   never on.
 3. Starts the server as the Homebrew service `blessh` (`brew services
-   start blessh`), which runs `blessh server run` at every login.
+   start blessh`), which runs `blesshctl run` at every login.
 
 BLE sessions get the system's SSH settings and host keys (the same
 fingerprint as Remote Login); Remote Login does not have to be on, and
@@ -53,10 +52,19 @@ the `Include` line in `/etc/blessh/sshd_config`; the file sets `SetEnv
 BLESSH=1` there, so a session can tell that it came over BLE. Nothing of
 blessh runs as root, so `brew upgrade` needs no sudo; a running server
 restarts itself with the new version once no session is open. An upgrade
-does not touch the launchd job or `/etc/blessh/sshd_config`; `blessh
-server enable` can be run again at any time and brings the job up to
+does not touch the launchd job or `/etc/blessh/sshd_config`; `blesshctl
+enable` can be run again at any time and brings the job up to
 date if a new version changed it. A configuration file that is already
 there is kept as it is.
+
+Homebrew leaves the service's own file,
+`~/Library/LaunchAgents/sh.brew.blessh.plist`, as it is at an upgrade, and
+launchd keeps the command line it read there until the next login. The new
+version serves with the line of an older one too, and when it starts it
+writes its own line into the file; what else is in the file stays. A line
+that was changed by hand is left alone: the log says so, and `blesshctl
+status` has the line `Service file`. After going back to an older version,
+run `brew services restart blessh`.
 
 BLE sessions reach sshd from 127.0.0.1, so a `Match Address 127.0.0.1`
 block in the system configuration applies to them.
@@ -92,7 +100,7 @@ name. Names follow host name rules
 Unlike the Linux server, the macOS server also shows in the Bluetooth
 device lists of phones and computers nearby: CoreBluetooth sets the
 advertisement's discoverable flags itself, and no option changes that
-(`blessh server status` says so). Tapping it in such a list only starts a
+(`blesshctl status` says so). Tapping it in such a list only starts a
 pairing, which blessh does not use. blessh clients find servers by their
 service either way ([protocol.md](protocol.md#discovery)).
 
@@ -126,17 +134,15 @@ configuration.
 ### Constraints
 
 * **Bluetooth only in the user's session.** CoreBluetooth serves
-  logged-in users; the BLE server (`blessh server run`) is a LaunchAgent
+  logged-in users; the BLE server (`blesshctl run`) is a LaunchAgent
   started by `brew services`, running as that user.
 * **Homebrew never runs as root.** A formula installs into a prefix the
   user owns (`/opt/homebrew`) and cannot install a LaunchDaemon. Anything
   that runs as root needs a separate step with `sudo` or an admin prompt.
 * **Code that root runs must not be writable by the user.** A LaunchDaemon
   that executes a binary from the Homebrew prefix gives root to every
-  process of that user. This rules out a root helper of our own (the
-  `org.blessh.session` daemon of the builds before the first release) once
-  blessh comes from
-  Homebrew.
+  process of that user. This rules out a root helper of our own once
+  blessh comes from Homebrew.
 * **sshd on macOS needs a TCP client.** Its BSM audit session needs a
   client address; over a pipe or a Unix socket the session fails
   ("Could not create new audit session").
@@ -157,7 +163,7 @@ configuration.
 2. **Remote Login on localhost.** The user turns on Remote Login in
    System Settings; the server connects to `127.0.0.1:22` for every
    session.
-3. **Private localhost sshd (chosen).** `blessh server enable` installs
+3. **Private localhost sshd (chosen).** `blesshctl enable` installs
    once, with `sudo`, a LaunchDaemon like Apple's `ssh.plist` that listens
    on `127.0.0.1` only and starts the system `/usr/sbin/sshd -i -f
    /etc/blessh/sshd_config` per connection; that file includes

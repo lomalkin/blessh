@@ -59,7 +59,7 @@ reporting a problem: [CONTRIBUTING.md](../CONTRIBUTING.md).
 | [compatibility.md](compatibility.md) | What installed clients rely on and how the protocol grows |
 | [linux.md](linux.md) | Linux: packages, server settings, logs and audit, requirements, Bluetooth blocked at start, a controller that does not answer, desktop systems, Bookworm, iPhone and iPad clients |
 | [macos-server.md](macos-server.md) | The macOS server: setup, names, logs, and how it reaches sshd (the options compared) |
-| [client.md](client.md) | The `blessh` command: usage, server names, transports and fallback, known limits, Linux and macOS notes |
+| [client.md](client.md) | The commands `blessh` and `blesshctl`: usage, server names, transports and fallback, known limits, Linux and macOS notes |
 | [development.md](development.md) | Layout, checks, macOS builds, releases and their secrets |
 | [SECURITY.md](SECURITY.md) | Recommendations, threat model, findings |
 | [testing.md](testing.md) | How to test on real hardware |

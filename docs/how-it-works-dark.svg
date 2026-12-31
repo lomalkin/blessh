@@ -20,7 +20,7 @@
     .label.strong { fill: #6ea8ff; font-weight: 700; }
     .session-label { fill: #1f9d55; font-weight: 600; }
   </style>
-  <title id="scheme-title">You type blessh alice@my-pi. blessh runs the system ssh, and ssh runs blessh proxy as its ProxyCommand. The proxy carries the SSH stream over a Bluetooth LE channel to the blessh server on the device, which starts the system sshd for the session. The SSH session runs end to end between ssh and sshd.</title>
+  <title id="scheme-title">You type blessh alice@my-pi. blessh runs the system ssh, and ssh runs blesshctl proxy as its ProxyCommand. The proxy carries the SSH stream over a Bluetooth LE channel to the blessh server on the device, which starts the system sshd for the session. The SSH session runs end to end between ssh and sshd.</title>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="head"/></marker>
   </defs>
@@ -37,12 +37,12 @@
 
   <rect class="sys" x="40" y="152" width="100" height="44" rx="7"/>
   <text class="node" x="90" y="180">ssh</text>
-  <line class="flow" x1="140" y1="174" x2="258" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text class="label mid" x="199" y="164">ProxyCommand</text>
-  <rect class="own" x="260" y="152" width="150" height="44" rx="7"/>
-  <text class="node on" x="335" y="180">blessh proxy</text>
+  <line class="flow" x1="140" y1="174" x2="248" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="label mid" x="194" y="164">ProxyCommand</text>
+  <rect class="own" x="250" y="152" width="170" height="44" rx="7"/>
+  <text class="node on" x="335" y="180">blesshctl proxy</text>
 
-  <line class="radio" x1="410" y1="174" x2="598" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line class="radio" x1="420" y1="174" x2="598" y2="174" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
   <text class="label mid strong" x="505" y="160">Bluetooth LE</text>
   <text class="label mid" x="505" y="196">L2CAP channel</text>
   <text class="label mid" x="505" y="214">GATT as fallback</text>

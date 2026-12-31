@@ -32,8 +32,8 @@ body:
   - type: textarea
     id: status
     attributes:
-      label: blessh server status
-      description: What `blessh server status` prints on the server.
+      label: blesshctl status
+      description: What `blesshctl status` prints on the server.
       render: text
   - type: textarea
     id: log

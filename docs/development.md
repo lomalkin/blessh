@@ -9,8 +9,8 @@ Building, testing and releasing blessh. Repository conventions:
 ```
 crates/blessh-core     protocol code without I/O, shared by every platform
 crates/blessh-ble      Bluetooth layer: BlueZ (Linux) and CoreBluetooth (macOS)
-crates/blessh-server   the server as a library (`blessh server ...`)
-crates/blessh-client   the one program, blessh: client, and the server commands
+crates/blessh-server   the server as a library
+crates/blessh-client   the one program, blessh: client, and the commands of blesshctl
 packaging/linux        Debian package: systemd units, sshd_config, maintainer scripts,
                        the installer script
 packaging/macos        Info.plist, the sshd launchd job, tarball and signing

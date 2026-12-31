@@ -43,7 +43,7 @@ Every Linux machine below was checked as a server and as a client.
   controller reports "hardware error 0x00" or stops completing packets
   (`command tx timeout` in the kernel log). A reboot brings it
   back. After a hardware error the kernel can also take the adapter down:
-  `blessh server status` then shows it as off, and `bluetoothctl power
+  `blesshctl status` then shows it as off, and `bluetoothctl power
   on` does not bring it back. A controller that is silent with its
   adapter still on shows in status as well
   ([linux.md](linux.md#a-controller-that-does-not-answer)).
@@ -61,7 +61,7 @@ Every Linux machine below was checked as a server and as a client.
   other clients reached the same servers without a miss.
 * **Intel Wireless 7265, Bluetooth part** (USB id `8087:0a2a`, in laptops
   and small PCs of about 2015): the controller can stop taking data while
-  everything still shows it as working. The adapter is on, `blessh server
+  everything still shows it as working. The adapter is on, `blesshctl
   status` has no complaint, other machines see the server, but every
   connection to and from the machine times out. On the two machines tried
   it happened within the first few sessions started from them. Switching
