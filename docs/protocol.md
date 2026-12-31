@@ -282,6 +282,10 @@ advertising interval is the server's choice (blessh on Linux: 400 ms).
 Clients scan for the UUID and select a server by name or by address.
 Neither is authenticated: the SSH host key is.
 
+Service data under this UUID, and UUIDs of the form
+`5b1e7eXX-6d2c-4f4a-9a3e-2c1b0e8f4a10` that this document does not describe,
+are reserved for later versions; clients ignore what they do not know.
+
 The name is usually in the scan response of a legacy advertisement, so a
 client that selects by name scans actively. A server advertises as much of
 its name as its platform lets it. A client compares the advertised name
