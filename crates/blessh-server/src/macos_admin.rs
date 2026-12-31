@@ -33,27 +33,7 @@ const SSHD_CONFIG: &str = "/etc/blessh/sshd_config";
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const PLIST_TEMPLATE: &str = include_str!("../../../packaging/macos/org.blessh.sshd.plist");
 const SSHD_CONFIG_TEXT: &str = include_str!("../../../packaging/macos/sshd_config");
-/// The sshd configuration of the 0.1 tarball, replaced when unchanged.
-const OLD_SSHD_CONFIG_TEXT: &str = "\
-# sshd configuration for SSH sessions over Bluetooth LE on macOS.
-#
-# Each BLE session gets its own `sshd -i -f /etc/blessh/sshd_config` from
-# the org.blessh.session launchd job. All settings, including the host
-# keys, come from /etc/ssh/sshd_config, included below; Remote Login does
-# not have to be on. Settings placed above the Include apply to BLE
-# sessions only, for example:
-#AllowGroups blessh
-# BLE sessions reach sshd over a loopback TCP connection, so sshd logs them
-# as coming from 127.0.0.1 and `Match Address 127.0.0.1` blocks in the
-# system configuration apply to them.
-
-Include /etc/ssh/sshd_config
-";
 const FORMULA: &str = "blessh";
-/// What the 0.1 release tarball installed.
-const OLD_DAEMON: &str = "/Library/LaunchDaemons/org.blessh.session.plist";
-const OLD_AGENT: &str = "Library/LaunchAgents/org.blessh.server.plist";
-const OLD_CLIENT: &str = "/usr/local/bin/blessh";
 /// How long the Bluetooth permission prompt may wait for an answer.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -110,19 +90,13 @@ fn enable() -> Result<(), String> {
         );
     }
     check_bluetooth()?;
-    remove_old_agent();
-    if Path::new(OLD_CLIENT).exists() {
-        println!("Note: {OLD_CLIENT} is an older blessh; remove it with: sudo rm {OLD_CLIENT}");
-    }
 
     let plist = PLIST_TEMPLATE.replace("@PORT@", &SSHD_PORT.to_string());
     let installed = std::fs::read_to_string(DAEMON_PLIST).ok();
     let up_to_date = installed.as_deref() == Some(plist.as_str())
         && daemon_loaded()
         && Path::new(SSHD_CONFIG).exists()
-        && !old_config()
-        && Path::new(HOST_KEY).exists()
-        && !Path::new(OLD_DAEMON).exists();
+        && Path::new(HOST_KEY).exists();
     if !up_to_date {
         if installed.is_none() && port_taken() {
             return Err(format!(
@@ -163,13 +137,11 @@ fn disable() -> Result<(), String> {
                 .status();
         }
     }
-    remove_old_agent();
-    if Path::new(DAEMON_PLIST).exists() || Path::new(OLD_DAEMON).exists() {
+    if Path::new(DAEMON_PLIST).exists() {
         println!("Removing the sshd job {DAEMON_LABEL} (sudo):");
         sudo_script(&format!(
             "launchctl bootout system/{DAEMON_LABEL} 2>/dev/null || true\n\
-             rm -f {DAEMON_PLIST}\n{}",
-            OLD_DAEMON_REMOVAL
+             rm -f {DAEMON_PLIST}\n"
         ))?;
     }
     println!("/etc/blessh (sshd_config, name) was kept; remove it with: sudo rm -r /etc/blessh");
@@ -408,43 +380,10 @@ fn service_pid() -> Option<Option<u32>> {
     })
 }
 
-/// Whether the sshd configuration is the 0.1 tarball's, never edited.
-fn old_config() -> bool {
-    std::fs::read_to_string(SSHD_CONFIG).is_ok_and(|c| c == OLD_SSHD_CONFIG_TEXT)
-}
-
 fn port_taken() -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, SSHD_PORT));
     TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
 }
-
-/// The 0.1 tarball's LaunchAgent, in the user's own domain.
-fn remove_old_agent() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let agent = Path::new(&home).join(OLD_AGENT);
-    if agent.exists() {
-        let _ = run_quiet(
-            Command::new("launchctl")
-                .args(["bootout", &format!("gui/{}/org.blessh.server", uid())]),
-        );
-        let _ = std::fs::remove_file(&agent);
-        println!(
-            "Removed the server of an older blessh ({}).",
-            agent.display()
-        );
-    }
-}
-
-/// Removes the root parts of the 0.1 tarball.
-const OLD_DAEMON_REMOVAL: &str = "\
-if [ -e /Library/LaunchDaemons/org.blessh.session.plist ]; then
-    launchctl bootout system/org.blessh.session 2>/dev/null || true
-    rm -f /Library/LaunchDaemons/org.blessh.session.plist /var/run/blessh-session.sock
-    rm -rf /usr/local/libexec/blessh
-fi
-";
 
 fn install_daemon(plist: &str) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("blessh-enable-{}", std::process::id()));
@@ -465,7 +404,6 @@ fn install_daemon(plist: &str) -> Result<(), String> {
          install -d -m 0755 /etc/blessh\n\
          [ -e {SSHD_CONFIG} ] || install -m 0644 {d}/sshd_config {SSHD_CONFIG}\n\
          ssh-keygen -A > /dev/null\n\
-         {OLD_DAEMON_REMOVAL}\
          install -o root -g wheel -m 0644 {d}/plist {DAEMON_PLIST}\n\
          launchctl bootout system/{DAEMON_LABEL} 2>/dev/null || true\n\
          for i in 1 2 3 4 5 6 7 8 9 10; do\n\
@@ -474,16 +412,6 @@ fn install_daemon(plist: &str) -> Result<(), String> {
          done\n\
          launchctl bootstrap system {DAEMON_PLIST}\n"
     );
-    // An unedited configuration of the 0.1 tarball is replaced; any other
-    // existing one is the administrator's and stays.
-    let script = if old_config() {
-        script.replace(
-            &format!("[ -e {SSHD_CONFIG} ] ||"),
-            &format!("rm -f {SSHD_CONFIG}; [ -e {SSHD_CONFIG} ] ||"),
-        )
-    } else {
-        script
-    };
     let result = sudo_script(&script);
     let _ = std::fs::remove_dir_all(&dir);
     result

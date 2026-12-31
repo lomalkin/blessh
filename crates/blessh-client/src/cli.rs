@@ -17,7 +17,7 @@ use std::{
 };
 
 use blessh_core::versions::{self, Speaks};
-use clap::Parser;
+use clap::{builder::NonEmptyStringValueParser, Parser};
 
 use crate::listing::Format;
 
@@ -103,12 +103,13 @@ impl ScanArgs {
 #[derive(Parser, Debug, Clone)]
 #[command(name = "blessh", version = blessh_core::VERSION)]
 pub struct ProxyArgs {
-    /// Server address (AA:BB:CC:DD:EE:FF) or advertised name; omit to use
-    /// the first server found.
-    pub target: Option<String>,
+    /// The server: its advertised name, its address (AA:BB:CC:DD:EE:FF) or,
+    /// on macOS, its CoreBluetooth identifier.
+    #[arg(value_name = "SERVER", value_parser = NonEmptyStringValueParser::new())]
+    pub target: String,
     /// Connect to this device (address, or CoreBluetooth identifier on
     /// macOS) without looking for the server by name, and check that the
-    /// server's INFO names it `target`.
+    /// server's INFO names it SERVER.
     #[arg(long, value_name = "ID")]
     pub device: Option<String>,
     /// Bluetooth adapter to use, by name or address (Linux); BLESSH_ADAPTER
@@ -234,8 +235,8 @@ fn is_identifier(target: &str) -> bool {
 }
 
 /// The name the server must have: the target, unless that is a device.
-pub fn wanted_name(target: Option<&str>) -> Option<&str> {
-    target.filter(|t| !is_address(t) && !is_identifier(t))
+pub fn wanted_name(target: &str) -> Option<&str> {
+    Some(target).filter(|t| !is_address(t) && !is_identifier(t))
 }
 
 /// Name under which ssh stores the server's host key: the advertised name
@@ -460,18 +461,24 @@ mod tests {
     }
 
     #[test]
+    fn the_proxy_needs_a_server() {
+        for none in [&["proxy"][..], &["proxy", ""], &["proxy", "--gatt"]] {
+            assert!(ProxyArgs::try_parse_from(none).is_err(), "{none:?}");
+        }
+    }
+
+    #[test]
     fn a_name_is_wanted_unless_a_device_is_given() {
         for name in ["my-pi", "my-pi.", "deadbeef", "a-b-c-d-e"] {
-            assert_eq!(wanted_name(Some(name)), Some(name));
+            assert_eq!(wanted_name(name), Some(name));
         }
         for device in [
             "AA:BB:CC:dd:ee:ff",
             "5bf49971-fdc4-b2cd-b17c-4da2874bd0c2",
             "5BF49971-FDC4-B2CD-B17C-4DA2874BD0C2",
         ] {
-            assert_eq!(wanted_name(Some(device)), None);
+            assert_eq!(wanted_name(device), None);
         }
-        assert_eq!(wanted_name(None), None);
     }
 
     #[test]
