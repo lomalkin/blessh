@@ -1,6 +1,6 @@
 [package]
 name = "blessh-server"
-description = "SSH sessions over Bluetooth Low Energy: server, run as `blessh server`"
+description = "SSH sessions over Bluetooth Low Energy: the server of blessh"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

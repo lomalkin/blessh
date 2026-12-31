@@ -1,4 +1,4 @@
-//! `blessh server enable|disable|status` on macOS (docs/macos-server.md).
+//! `blesshctl enable|disable|status` on macOS (docs/macos-server.md).
 //!
 //! The server runs as a Homebrew service (`brew services`, LaunchAgent
 //! sh.brew.blessh, homebrew.mxcl.blessh before Homebrew 5) in the user's
@@ -64,7 +64,7 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
     // SAFETY: no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!(
-            "blessh server {cmd}: run it without sudo, as the user whose session serves \
+            "blesshctl {cmd}: run it without sudo, as the user whose session serves \
              Bluetooth; it asks for sudo itself when it has to"
         );
         return 2;
@@ -83,7 +83,7 @@ pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
         }
         Ok(()) => status(),
         Err(e) => {
-            eprintln!("blessh server {cmd}: {e}");
+            eprintln!("blesshctl {cmd}: {e}");
             1
         }
     }
@@ -177,7 +177,7 @@ fn status() -> i32 {
                 "Bluetooth",
                 "not decided yet",
                 Level::Note,
-                "blessh server enable asks",
+                "blesshctl enable asks",
             ),
             Permission::Denied => check(
                 "Bluetooth",
@@ -194,7 +194,7 @@ fn status() -> i32 {
                 Level::Fail,
                 &format!("brew services info {FORMULA}"),
             ),
-            None => check("Server", "off", Level::Note, "blessh server enable"),
+            None => check("Server", "off", Level::Note, "blesshctl enable"),
         }
     } else {
         for line in logged_out_checks(starts_at_login()) {
@@ -315,15 +315,10 @@ fn sshd_job_check(installed: bool, server_set_up: bool) -> String {
             "sshd job",
             "not installed",
             Level::Fail,
-            "sessions are refused; blessh server enable",
+            "sessions are refused; blesshctl enable",
         )
     } else {
-        check_line(
-            "sshd job",
-            "not installed",
-            Level::Note,
-            "blessh server enable",
-        )
+        check_line("sshd job", "not installed", Level::Note, "blesshctl enable")
     }
 }
 
@@ -349,7 +344,7 @@ fn logged_out_checks(starts_at_login: bool) -> [String; 2] {
                 "Server",
                 "off",
                 Level::Note,
-                "log in on the Mac, then blessh server enable",
+                "log in on the Mac, then blesshctl enable",
             )
         },
     ]

@@ -237,7 +237,7 @@ fn connects_by_name_to_the_device_listed() {
         "{out}"
     );
     assert!(
-        out.contains("proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
+        out.contains(" --ctl proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
         "{out}"
     );
     assert!(out.contains("ARG<HostKeyAlias=blessh-garage-pi>"), "{out}");
@@ -262,7 +262,7 @@ fn a_duplicate_name_is_reached_by_address() {
     assert_eq!(s.finish(), 0, "{}", s.output);
     let out = &s.output;
     assert!(out.contains("ARG<AA:AA:AA:AA:AA:03>"), "{out}");
-    assert!(out.contains("proxy 'AA:AA:AA:AA:AA:03'>"), "{out}");
+    assert!(out.contains(" --ctl proxy 'AA:AA:AA:AA:AA:03'>"), "{out}");
     assert!(out.contains("HostKeyAlias=blessh-aaaaaaaaaa03"), "{out}");
 }
 
@@ -296,7 +296,7 @@ fn asks_who_logs_in_and_names_that_user() {
         "{out}"
     );
     assert!(
-        out.contains("proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
+        out.contains(" --ctl proxy --device 'AA:AA:AA:AA:AA:02' 'garage-pi'>"),
         "{out}"
     );
     assert!(out.contains("ARG<HostKeyAlias=blessh-garage-pi>"), "{out}");

@@ -1,5 +1,5 @@
-//! The blessh server, run as `blessh server <command>` from the one
-//! `blessh` program.
+//! The blessh server: the commands `run`, `enable`, `disable`, `status` and
+//! `session` of `blesshctl`, in the one program `blessh`.
 //!
 //! `run` is the daemon: the platform module registers the BLE service with
 //! the system Bluetooth stack and hands every session to sshd. `enable`,
@@ -24,54 +24,17 @@ mod settings;
 #[cfg(target_os = "linux")]
 mod sshd_include;
 
-pub const USAGE: &str = "\
-Usage: blessh server <command> [options]
-
-Commands:
-  enable    set the server up and start it, now and at every boot or login
-  disable   stop the server and undo what enable set up
-  status    show whether the server runs and under which name
-  run       run the server in the foreground (what the service runs)
-
-`blessh server run --help` lists the server's options.
-
-To reach a host named \"server\": `blessh user@server` or `blessh -- server`.";
-
-/// The commands of `blessh server`; any other word after `blessh server`
-/// is an ssh command for a host named "server".
-pub fn is_command(word: &str) -> bool {
-    matches!(
-        word,
-        "run" | "enable" | "disable" | "status" | "session" | "help" | "-h" | "--help"
-    )
-}
-
-/// Runs `blessh server <args>` and returns the exit code.
-pub fn main(args: &[String]) -> i32 {
-    let Some(cmd) = args.first() else {
-        println!("{USAGE}");
-        return 0;
-    };
-    // What clap prints as the program name in help and errors.
-    let argv = || -> Vec<String> {
-        std::iter::once(format!("blessh server {cmd}"))
-            .chain(args[1..].iter().cloned())
-            .collect()
-    };
-    match cmd.as_str() {
-        "help" | "-h" | "--help" => {
-            println!("{USAGE}");
-            0
-        }
-        "run" => run(argv()),
-        "enable" | "disable" | "status" => admin(cmd, argv()),
+/// Runs a command of the server and returns the exit code; None when it is
+/// none of them. `argv` is what clap parses: how the command was called,
+/// then its options.
+pub fn main(command: &str, argv: Vec<String>) -> Option<i32> {
+    Some(match command {
+        "run" => run(argv),
+        "enable" | "disable" | "status" => admin(command, argv),
         #[cfg(target_os = "linux")]
-        "session" => session::main(argv()),
-        _ => {
-            eprintln!("blessh server: unknown command {cmd:?}\n\n{USAGE}");
-            2
-        }
-    }
+        "session" => session::main(argv),
+        _ => return None,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -85,22 +48,22 @@ fn run(argv: Vec<String>) -> i32 {
 }
 
 #[cfg(target_os = "linux")]
-fn admin(cmd: &str, argv: Vec<String>) -> i32 {
-    linux_admin::main(cmd, argv)
+fn admin(command: &str, argv: Vec<String>) -> i32 {
+    linux_admin::main(command, argv)
 }
 
 #[cfg(target_os = "macos")]
-fn admin(cmd: &str, argv: Vec<String>) -> i32 {
-    macos_admin::main(cmd, argv)
+fn admin(command: &str, argv: Vec<String>) -> i32 {
+    macos_admin::main(command, argv)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn run(_argv: Vec<String>) -> i32 {
-    eprintln!("blessh server: this platform is not supported yet");
+    eprintln!("blessh: this platform is not supported yet");
     1
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn admin(_cmd: &str, _argv: Vec<String>) -> i32 {
+fn admin(_command: &str, _argv: Vec<String>) -> i32 {
     run(Vec::new())
 }

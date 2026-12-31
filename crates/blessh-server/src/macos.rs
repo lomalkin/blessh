@@ -1,7 +1,7 @@
-//! `blessh server run` on macOS: CoreBluetooth through blessh-ble. Runs in
+//! `blesshctl run` on macOS: CoreBluetooth through blessh-ble. Runs in
 //! the user's session (macOS grants Bluetooth to logged-in users, not to
 //! daemons), started by `brew services`. Every L2CAP channel becomes one
-//! TCP connection to the localhost sshd job that `blessh server enable`
+//! TCP connection to the localhost sshd job that `blesshctl enable`
 //! installs (docs/macos-server.md), or one run of a command for tests.
 
 use std::{
@@ -49,7 +49,7 @@ pub(crate) struct Args {
     /// Print the name the server would advertise and exit.
     #[arg(long)]
     print_name: bool,
-    /// Port of the sshd job on 127.0.0.1 (`blessh server enable`).
+    /// Port of the sshd job on 127.0.0.1 (`blesshctl enable`).
     #[arg(long, default_value_t = SSHD_PORT)]
     sshd_port: u16,
     /// Run this command for every session instead of using the socket; its
@@ -162,7 +162,7 @@ async fn serve(args: Args, name: String) -> Result<(), Box<dyn Error>> {
     if args.session_command.is_none() && !Path::new(crate::macos_admin::DAEMON_PLIST).exists() {
         warn!(
             "the sshd job is not installed ({}): sessions are refused until \
-             `blessh server enable` installs it",
+             `blesshctl enable` installs it",
             crate::macos_admin::DAEMON_PLIST
         );
     }
@@ -321,7 +321,7 @@ async fn run_session(
         Ok(l) => l,
         Err(e) => {
             let reason = if e.kind() == io::ErrorKind::ConnectionRefused {
-                "SSH is not enabled on this Mac (blessh server enable)"
+                "SSH is not enabled on this Mac (blesshctl enable)"
             } else {
                 "session unavailable"
             };

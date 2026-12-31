@@ -1,15 +1,13 @@
-//! Command line of `blessh`, shared by every platform.
+//! Command line of `blessh` and `blesshctl`, shared by every platform.
 //!
 //! ```text
 //! blessh [ssh options] [user@]server [command]   run ssh over BLE
-//! blessh scan [options]                          list servers in range
-//! blessh proxy [options] <server>                relay stdin/stdout (ProxyCommand)
-//! blessh server <command>                        the server (crate blessh-server)
+//! blesshctl <command> [options]                  the same as blessh --ctl <command>
 //! ```
 //!
-//! The first form is the usual one: `server` is the name a server
-//! advertises or its Bluetooth address, and the rest is passed to the
-//! system ssh together with a ProxyCommand that runs `blessh proxy`.
+//! `server` is the name a server advertises or its Bluetooth address, and
+//! the rest is passed to the system ssh together with a ProxyCommand that
+//! runs this program with `--ctl proxy`.
 
 use std::{
     future::Future,
@@ -19,50 +17,64 @@ use std::{
 };
 
 use blessh_core::versions::{self, Speaks};
-use clap::{Args, Parser};
+use clap::Parser;
 
 use crate::listing::Format;
 
 pub const USAGE: &str = "\
 Usage: blessh [ssh options] [user@]server [command]
        blessh [ssh options] [user@]
-       blessh scan [options]
-       blessh proxy [options] <server>
-       blessh server enable|disable|status|run
 
 Runs the system ssh over Bluetooth Low Energy: `server` is the name a
 blessh server advertises or its Bluetooth address (AA:BB:CC:DD:EE:FF).
 Everything else is passed to ssh, together with a ProxyCommand that runs
-`blessh proxy`, a HostKeyAlias for the server's host key, Compression=yes
+`blesshctl proxy`, a HostKeyAlias for the server's host key, Compression=yes
 and ControlPath=none; the last three can be set on the command line. An
 ssh that hides the rhythm of typing is told to do it with fewer packets,
 unless ObscureKeystrokeTiming is set there or in ssh's configuration.
 
 Without a server, blessh lists the servers in range on a terminal and
 connects to the one whose key you press (1-9, then a-z); 0, q or Esc
-quits. Without a terminal, `blessh` alone is `blessh scan`.
+quits. Without a terminal, `blessh` alone is `blesshctl scan`.
 
 Environment: BLESSH_ADAPTER names the Bluetooth adapter to use (Linux, by
-name, for example hci1, or by address); BLESSH_PROXY_ARGS adds options to `blessh proxy` (for
-example `--gatt`).
+name, for example hci1, or by address); BLESSH_PROXY_ARGS adds options to
+`blesshctl proxy` (for example `--gatt`).
 
-`blessh server` serves this machine over BLE; `blessh server --help` says
-how. To reach a host named scan, proxy, server or help, give a user
-(`user@server`) or put `--` before it.
+`blesshctl` turns the server of this machine on and off and has the
+commands for scripts; `blesshctl --help` lists them.";
 
-`blessh scan --help` and `blessh proxy --help` list their options.";
+/// `run` and `session` are for the system's services and not listed.
+pub const CTL_USAGE: &str = "\
+Usage: blesshctl <command> [options]
 
-#[derive(Parser, Debug)]
-#[command(name = "blessh", version = blessh_core::VERSION, disable_help_subcommand = true)]
-pub enum Cmd {
-    /// List servers in range.
-    Scan(ScanArgs),
-    /// Connect to a server and relay the session over stdin/stdout
-    /// (OpenSSH ProxyCommand).
-    Proxy(ProxyArgs),
+The server of this machine:
+  enable    set the server up and start it, now and at every boot or login
+  disable   stop the server and undo what enable set up
+  status    show whether the server runs and under which name
+
+For scripts and ssh_config:
+  scan      list the servers in range
+  proxy     connect to a server and relay the session (ssh's ProxyCommand)
+
+`blesshctl <command> --help` lists the options of a command. `blesshctl` is
+short for `blessh --ctl`.
+
+To connect to a server: `blessh [user@]server`.";
+
+/// What `blesshctl` says to a word that is none of its commands: most
+/// likely the name of a server.
+pub fn no_such_command(word: &str) -> String {
+    let mut msg = format!("blesshctl: no such command: {word} (blesshctl --help lists them)");
+    if !word.is_empty() && !word.starts_with('-') {
+        msg.push_str(&format!("\n  to connect to a server: blessh {word}"));
+    }
+    msg
 }
 
-#[derive(Args, Debug, Clone)]
+/// List servers in range.
+#[derive(Parser, Debug, Clone)]
+#[command(name = "blessh", version = blessh_core::VERSION)]
 pub struct ScanArgs {
     /// Bluetooth adapter to use, by name or address (Linux); BLESSH_ADAPTER
     /// sets it too.
@@ -86,7 +98,10 @@ impl ScanArgs {
     }
 }
 
-#[derive(Args, Debug, Clone)]
+/// Connect to a server and relay the session over stdin/stdout
+/// (OpenSSH ProxyCommand).
+#[derive(Parser, Debug, Clone)]
+#[command(name = "blessh", version = blessh_core::VERSION)]
 pub struct ProxyArgs {
     /// Server address (AA:BB:CC:DD:EE:FF) or advertised name; omit to use
     /// the first server found.
@@ -407,7 +422,7 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
     };
     let extra = std::env::var("BLESSH_PROXY_ARGS").unwrap_or_default();
     let proxy = format!(
-        "{} proxy {}{}",
+        "{} --ctl proxy {}{}",
         shell_quote(&exe),
         if extra.is_empty() {
             String::new()
@@ -435,15 +450,10 @@ mod tests {
 
     #[test]
     fn the_receive_mtu_is_one_number() {
-        #[derive(Debug, Parser)]
-        struct Proxy {
-            #[command(flatten)]
-            args: ProxyArgs,
-        }
-        let parse = |v: &str| Proxy::try_parse_from(["proxy", "pi", "--l2cap-mtu", v]);
-        let default = Proxy::try_parse_from(["proxy", "pi"]).unwrap();
-        assert_eq!(default.args.l2cap_mtu, 1024);
-        assert_eq!(parse("64").unwrap().args.l2cap_mtu, 64);
+        let parse = |v: &str| ProxyArgs::try_parse_from(["proxy", "pi", "--l2cap-mtu", v]);
+        let default = ProxyArgs::try_parse_from(["proxy", "pi"]).unwrap();
+        assert_eq!(default.l2cap_mtu, 1024);
+        assert_eq!(parse("64").unwrap().l2cap_mtu, 64);
         for bad in ["22", "0", "1024,64", "big"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -526,13 +536,13 @@ mod tests {
     fn a_control_path_of_the_command_line_comes_before_none() {
         let run = |args: &[&str]| {
             let args = v(args);
-            ssh_arguments(&args, own_options(&args, "pi", "blessh proxy pi")).unwrap()
+            ssh_arguments(&args, own_options(&args, "pi", "relay pi")).unwrap()
         };
         assert_eq!(
             run(&["pi", "ls"]),
             v(&[
                 "-o",
-                "ProxyCommand=blessh proxy pi",
+                "ProxyCommand=relay pi",
                 "-o",
                 "HostKeyAlias=blessh-pi",
                 "-o",
@@ -617,6 +627,14 @@ mod tests {
         // The value of another option is not `-l`.
         assert!(!names_user(&v(&["-i", "-l"])));
         assert!(!names_user(&v(&["-o", "UserKnownHostsFile=x"])));
+    }
+
+    #[test]
+    fn a_word_that_is_no_command_is_taken_for_a_server() {
+        assert!(no_such_command("my-pi").ends_with("\n  to connect to a server: blessh my-pi"));
+        for word in ["", "--gatt"] {
+            assert!(!no_such_command(word).contains("to connect"), "{word:?}");
+        }
     }
 
     #[test]
