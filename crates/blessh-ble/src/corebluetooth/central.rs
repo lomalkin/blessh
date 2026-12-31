@@ -281,7 +281,7 @@ impl Central {
             match central.events.recv_timeout(left) {
                 Ok(Event::State(s)) => match s {
                     CBManagerState::PoweredOn => return Ok(central),
-                    CBManagerState::PoweredOff => return Err(io::Error::other("Bluetooth is off; switch it on in System Settings, Bluetooth")),
+                    CBManagerState::PoweredOff => return Err(super::off()),
                     CBManagerState::Unauthorized => {
                         return Err(io::Error::other(
                             "Bluetooth access is not allowed for this program (System Settings, Privacy & Security, Bluetooth)",
