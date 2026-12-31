@@ -4,7 +4,7 @@ program of their own, `blesshctl`.
 
 **The commands have moved: read the first section if you use `blessh scan`,
 `blessh server` or `blessh proxy`.** `blessh my-pi` works as before. The
-protocol has not changed: 0.3.x and 0.4.0 clients and servers work with
+protocol keeps its version: 0.3.x and 0.4.0 clients and servers work with
 0.5.0 in both directions, and so does the Android app.
 
 **`blessh` connects, `blesshctl` manages**
@@ -68,6 +68,13 @@ What to do after the upgrade:
   of blessh: the server stops, your session and Homebrew end with it, and the
   Mac is out of reach. No restart is needed after an upgrade; a form that works
   is in `docs/macos-server.md`.
+* **A login hangs a small Raspberry Pi board less often.** At every login the
+  client sends 2048 bytes to try the channel, and the server sent them back
+  while they were still coming in. Where Bluetooth is on a serial line, as on
+  many Raspberry Pi boards, the server now waits until they are all there, for
+  at most a second: of 400 logins from a phone to a Zero 2 W 4 hung the board
+  (1 %), before 14 (3.5 %). It takes about 0.1 s more. Older clients need no
+  change.
 * On Linux the installer, `enable` and `status` end with how to connect, or
   with what is still missing.
 * `blesshctl status` on a Mac says FAIL when every session is refused because its

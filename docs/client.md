@@ -333,20 +333,21 @@ What to expect of Bluetooth and of this release, on either side, and what
 to do.
 
 * **The Bluetooth controller of small Raspberry Pi boards can hang.** Seen
-  on the Pi Zero 2 W and the Pi 3 B+. The terminal stands still, the board is
-  not found or connections to it time out, and `blesshctl status` on the
-  board says `Controller  does not answer`, or that the adapter is off.
-  Reboot the board; if Bluetooth was the only way in, switch its power off
-  and on. More:
-  [a controller that does not answer](linux.md#a-controller-that-does-not-answer).
+  on the Pi Zero 2 W and the Pi 3 B+, and once on a Pi 4. The terminal
+  stands still, the board is not found or connections to it time out, and
+  `blesshctl status` on the board says `Controller does not answer`, or that
+  the adapter is off. Reboot the board; if Bluetooth was the only way in,
+  switch its power off and on. More: [a controller that does not
+  answer](linux.md#a-controller-that-does-not-answer).
 
   On the Zero 2 W it was traced to the kernel's serial driver, which can lose
   bytes when packets go both ways at once. The packets with which ssh hides
   [the rhythm of your typing](#the-rhythm-of-typing) bring it out: with ssh's
   default each of 16 sessions of 15 minutes of typing to a Zero 2 W broke,
   with the setting `blessh` uses one of 16, with
-  `-o ObscureKeystrokeTiming=no` none of 16. Pastes and transfers can still
-  hang the controller.
+  `-o ObscureKeystrokeTiming=no` none of 16. Pastes, transfers and now and
+  then a login can still hang the controller: of 400 logins from a phone to a
+  Zero 2 W with a server of 0.5.0 four did, with one of 0.4.0 fourteen.
 * **The Intel Wireless 7265 can stop carrying data** while everything shows
   it as working. Switch the adapter off and on, or use another one
   ([hardware.md](hardware.md#what-to-know-about-the-devices)).
