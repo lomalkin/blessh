@@ -31,8 +31,8 @@ What to do after the upgrade:
 | scripts with `blessh scan` or `blessh server …` | change the command; options, output and exit status are the same |
 | `blessh proxy` without a server | name the server; it used to connect to the first one it heard |
 | a Linux machine with the server on | nothing; a login in the seconds while the package is replaced fails, try again. The comments in an `/etc/default/blessh` from before still name the old commands; the settings are the same |
-| a Mac with the server on | nothing: the server restarts with the new version once no session is open, and brings its service file up to date. Options you added by hand to the command line in that file no longer apply |
-| a reason to go back to an older version | on Linux install its package; on a Mac also run `brew services restart blessh` |
+| a Mac with the server on | nothing: the server restarts with the new version once no session is open, and brings its service file up to date |
+| a reason to go back to an older version | on Linux install its package; on a Mac install it and, before you leave that session, run `nohup brew services restart blessh >/dev/null 2>&1 &`. Without it the server does not start at the next login |
 
 **Clients**
 
@@ -63,6 +63,11 @@ What to do after the upgrade:
   with Bluetooth blocked. `install.sh --server` lifts the block at the first
   installation, says so, and says how to put it back. A block on another
   system, or one found by an upgrade, stays.
+* **Do not type `brew services restart blessh` in a session over Bluetooth**,
+  although Homebrew recommends it after every upgrade, also with older versions
+  of blessh: the server stops, your session and Homebrew end with it, and the
+  Mac is out of reach. No restart is needed after an upgrade; a form that works
+  is in `docs/macos-server.md`.
 * On Linux the installer, `enable` and `status` end with how to connect, or
   with what is still missing.
 * `blesshctl status` on a Mac says FAIL when every session is refused because its
