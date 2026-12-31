@@ -1,6 +1,6 @@
 # Settings of the blessh server. After a change:
 #   sudo systemctl restart blessh-server
-# `blessh server status` shows what applies and where it comes from.
+# `blesshctl status` shows what applies and where it comes from.
 # This file is created once and not changed by upgrades; the settings of
 # the installed version are in /usr/share/blessh/default.
 
@@ -27,6 +27,6 @@ BLESSH_DISCOVERABLE=no
 # by a desktop's Bluetooth switch for example, is lifted too.
 BLESSH_UNBLOCK_BLUETOOTH_ON_START=no
 
-# Other options of `blessh server run --help`, as on a command line. An
+# Other options of `blesshctl run --help`, as on a command line. An
 # option given here wins over its variable above.
 BLESSH_ARGS=""
