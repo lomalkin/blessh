@@ -49,6 +49,24 @@ pub fn main(command: &str, argv: Vec<String>) -> Option<i32> {
     })
 }
 
+/// The command line of `enable`, `disable` and `status`, which have no
+/// options: `--help` says what the command does, anything else is refused.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn no_options(command: &str, argv: Vec<String>) {
+    let about = match command {
+        "enable" => {
+            "Set the server of this machine up and start it, now and at every boot or login"
+        }
+        "disable" => {
+            "Stop the server of this machine and its sessions, and undo what enable set up"
+        }
+        _ => "Show whether the server of this machine runs, its name, and what is wrong",
+    };
+    clap::Command::new("blesshctl")
+        .about(about)
+        .get_matches_from(argv);
+}
+
 #[cfg(target_os = "linux")]
 fn run(argv: Vec<String>) -> i32 {
     linux::main(argv)
