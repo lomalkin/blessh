@@ -82,11 +82,11 @@ Raspberry Pi or a PC to log in to:
 curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh -s -- --server
 ```
 
-It ends with a table of checks. A fresh Raspberry Pi OS can start with
-Bluetooth blocked: if the table says `blocked (rfkill)`, run `sudo rfkill
-unblock bluetooth` once, it is remembered. `blessh server status` shows the
-table again. Its line `Host key` is the fingerprint that ssh shows at the
-first login.
+It ends with a table of checks; the last lines say how to connect, or what
+is left to do. A fresh Raspberry Pi OS can start with Bluetooth blocked: the
+script lifts that block and says so. `blessh server status` shows the table
+again. Its line `Host key` is the fingerprint that ssh shows at the first
+login.
 
 The client only:
 
