@@ -191,9 +191,51 @@ BLE's speed: tens of KB/s at best.
   for example the page of a router that only the board can see: a
   browser set to that proxy, or `curl --socks5-hostname localhost:1080
   http://192.168.1.1/`.
-* `ssh -J my-pi admin@192.168.1.1`: a login, through the board, on a
-  machine of the board's network that has no Bluetooth. It needs the
-  `ssh_config` entry for `my-pi` above.
+* `blessh -J alice@my-pi admin@192.168.1.1`: a login, through the board, on
+  a machine of the board's network that has no Bluetooth
+  ([below](#a-jump-through-the-board)).
+* `blessh -W 192.168.1.1:22 alice@my-pi`: only the connection to that port,
+  on stdin and stdout, for programs that bring their own protocol.
+
+### A jump through the board
+
+With `-J` the first host is reached by blessh, over Bluetooth, and the rest
+is ssh's, as with `ssh -J`:
+
+* The board opens the TCP connection to the destination, so it is the board
+  that looks up the name, and its sshd must allow forwarding
+  (`AllowTcpForwarding`, on by default).
+* You log in to the destination from your own machine, through the board. Keys
+  and passwords stay with you, the board needs no ssh client, and the
+  destination's host key is stored under its own name, without `blessh-`.
+* Of several hosts, `-J my-pi,bob@inner`, only the first is reached over
+  Bluetooth. If it is not found there, blessh fails; it never tries the
+  network.
+* As with ssh, `-F` and `-v` count for every host on the way, other options for
+  the destination only. The user of each host is `user@`, or what
+  `~/.ssh/config` says for it. A Bluetooth address can stand for the first
+  name; a port given with it has no meaning.
+* `-o ProxyJump=` on the command line is the same as `-J`. A `ProxyJump` in
+  `~/.ssh/config` for a server that `blessh` connects to has no effect.
+* `scp -S blessh -J alice@my-pi notes.txt admin@192.168.1.1:` copies a file
+  this way; `sftp` takes the same options.
+
+`-o ProxyCommand=` is refused: that is how blessh connects.
+
+To have it without options, for ssh and everything that uses it, name the
+board in the entry of the device behind it:
+
+```
+Host router
+    HostName 192.168.1.1
+    User admin
+    ProxyCommand blessh -W %h:%p alice@my-pi
+```
+
+With the entry for `my-pi` [above](#usage), `ssh -J my-pi admin@192.168.1.1`
+works as well. In both cases it is ssh that you start, so the line about
+[the rhythm of typing](#the-rhythm-of-typing) belongs into the entry of the
+device; `blessh -J` takes care of it.
 
 ## Choosing a server
 
