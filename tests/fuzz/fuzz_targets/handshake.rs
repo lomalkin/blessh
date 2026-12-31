@@ -26,7 +26,13 @@ fuzz_target!(|bytes: &[u8]| {
             assert!(hello.version > 0 && (hello.probe <= MAX_PROBE || !hello.is_spoken()));
             let deadline = tokio::time::Instant::now() + LIMIT;
             if hello.is_spoken() {
-                let _ = channel::accept_until(&mut s, &hello, deadline).await;
+                // A server that echoes at once, and one that waits.
+                let wait = if hello.code % 2 == 0 {
+                    Duration::ZERO
+                } else {
+                    channel::ECHO_WAIT
+                };
+                let _ = channel::accept_until(&mut s, &hello, wait, deadline).await;
             } else {
                 channel::refuse_version(&mut s, &hello).await.unwrap();
             }
