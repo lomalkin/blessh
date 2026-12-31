@@ -196,6 +196,22 @@ out=$(run_now 'echo second')
 wait $FIRST
 [ "$(cat "$T/first.out")" = first ] || { echo "FAIL: first session: $(cat "$T/first.out")"; exit 1; }
 
+echo "== a second session finds the server by its name without a scan"
+# A scan that hears the connected server would end the first session 30 s
+# later (docs/client.md, "Known limits").
+wait_link_down
+run_now 'sleep 5; echo first' > "$T/first.out" 2>&1 &
+FIRST=$!
+sleep 2
+# shellcheck disable=SC2086
+out=$(timeout 60 $SSH -o HostKeyAlias=vhci-server \
+    -o ProxyCommand="env RUST_LOG=debug $BIN/blessh --ctl proxy --adapter $CLIENT_HCI vhci-server 2>>$T/named.log" \
+    "$(id -un)@vhci-server" 'echo second')
+[ "$out" = second ] || { echo "FAIL: second session by name: $out"; tail -n 5 "$T/named.log"; exit 1; }
+grep -q "has a link to it; no scan" "$T/named.log" || { echo "FAIL: the second session scanned"; exit 1; }
+wait $FIRST
+[ "$(cat "$T/first.out")" = first ] || { echo "FAIL: first session: $(cat "$T/first.out")"; exit 1; }
+
 echo "== session limit (--max-sessions 2)"
 wait_link_down
 run_now 'sleep 6; echo a' > "$T/a.out" 2>&1 &
