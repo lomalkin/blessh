@@ -79,7 +79,7 @@ or `amd64`). The server and the client, with the server on, for a
 Raspberry Pi or a PC to log in to:
 
 ```
-curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh -s -- --server
+curl -fsSL https://blessh.org/install.sh | sh -s -- --server
 ```
 
 It ends with a table of checks. A fresh Raspberry Pi OS can start with
@@ -91,21 +91,21 @@ first login.
 The client only:
 
 ```
-curl -fsSL https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh
+curl -fsSL https://blessh.org/install.sh | sh
 ```
 
 Without curl, which a fresh Ubuntu desktop does not have:
 
 ```
-wget -qO- https://github.com/lomalkin/blessh/releases/latest/download/install.sh | sh
+wget -qO- https://blessh.org/install.sh | sh
 ```
 
 For the server with wget, end that line with `sh -s -- --server`. The
-script checks the package against the checksum it carries and installs
-it with apt; running it again installs the latest release over what is
-there. To read it first, download `install.sh` from
-[Releases](https://github.com/lomalkin/blessh/releases) and run `sh
-install.sh` or `sh install.sh --server`.
+address runs `install.sh` of the latest release, which checks the package
+against the checksum it carries and installs it with apt; running it again
+installs the latest release over what is there. To read it first, download
+`install.sh` from [Releases](https://github.com/lomalkin/blessh/releases)
+and run `sh install.sh` or `sh install.sh --server`.
 
 The server needs OpenSSH's server (`sudo apt install openssh-server`,
 already there on most Raspberry Pi OS images); the script stops before

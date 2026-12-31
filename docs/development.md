@@ -67,8 +67,8 @@ git tag blessh-vX.Y.Z && git push origin blessh-vX.Y.Z
 CI (`.github/workflows/blessh.yml`) builds the Debian packages and the
 macOS tarball, renders the installer script `install.sh` with the
 release's version and checksums (`packaging/linux/render-install.sh`;
-README links it as `releases/latest/download/install.sh`, so every
-release must carry it) and publishes a GitHub release with `SHA256SUMS`, the notes
+`https://blessh.org/install.sh`, the address in the README, runs it from
+`releases/latest/download/`, so every release must carry it) and publishes a GitHub release with `SHA256SUMS`, the notes
 from `docs/releases/<tag>.md` if present and the commit subjects since the
 previous tag. Untagged CI builds are versioned `X.Y.Z~ciN`, which sorts
 before the `X.Y.Z` release. `blessh --version` prints the same and the
