@@ -15,6 +15,8 @@ mod linux_admin;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_admin;
+#[cfg(any(target_os = "macos", test))]
+mod macos_service;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod report;
 #[cfg(target_os = "linux")]
@@ -23,6 +25,16 @@ mod session;
 mod settings;
 #[cfg(target_os = "linux")]
 mod sshd_include;
+
+/// The arguments of this process, given as `args`: those of the server when
+/// launchd started it as the service (macos_service.rs).
+#[cfg(target_os = "macos")]
+pub fn arguments(args: Vec<String>) -> Vec<String> {
+    match macos_service::label() {
+        Some(_) => macos_service::arguments(args),
+        None => args,
+    }
+}
 
 /// Runs a command of the server and returns the exit code; None when it is
 /// none of them. `argv` is what clap parses: how the command was called,

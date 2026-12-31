@@ -22,7 +22,10 @@ use std::{
 use blessh_ble::corebluetooth::{self, Permission};
 use clap::Parser;
 
-use crate::macos::{server_name, NAME_FILE, SSHD_PORT};
+use crate::{
+    macos::{server_name, NAME_FILE, SSHD_PORT},
+    macos_service::{self, LABELS},
+};
 
 pub(crate) const DAEMON_PLIST: &str = "/Library/LaunchDaemons/org.blessh.sshd.plist";
 const DAEMON_LABEL: &str = "org.blessh.sshd";
@@ -46,9 +49,7 @@ const OLD_SSHD_CONFIG_TEXT: &str = "\
 
 Include /etc/ssh/sshd_config
 ";
-/// The Homebrew formula and the labels its service has had.
 const FORMULA: &str = "blessh";
-const SERVICE_LABELS: [&str; 2] = ["sh.brew.blessh", "homebrew.mxcl.blessh"];
 /// What the 0.1 release tarball installed.
 const OLD_DAEMON: &str = "/Library/LaunchDaemons/org.blessh.session.plist";
 const OLD_AGENT: &str = "Library/LaunchAgents/org.blessh.server.plist";
@@ -131,6 +132,14 @@ fn enable() -> Result<(), String> {
         install_daemon(&plist)?;
     }
 
+    // Homebrew leaves the file of a service that runs as it is.
+    for label in LABELS {
+        match macos_service::renew(&macos_service::agents(), label) {
+            Ok(None) => {}
+            Ok(Some(f)) => println!("Brought {} up to date.", f.display()),
+            Err(e) => println!("Note: the service's file was left as it is: {e}"),
+        }
+    }
     println!("Starting the server with Homebrew:");
     if !Command::new(&brew)
         .args(["services", "start", FORMULA])
@@ -200,6 +209,18 @@ fn status() -> i32 {
         for line in logged_out_checks(starts_at_login()) {
             println!("{line}");
         }
+    }
+    // The server writes it when it starts.
+    if LABELS
+        .iter()
+        .any(|l| macos_service::outdated(&macos_service::agents(), l) != Ok(None))
+    {
+        check(
+            "Service file",
+            "not of this version",
+            Level::Note,
+            "blesshctl enable brings it up to date",
+        );
     }
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
     println!(
@@ -294,12 +315,10 @@ fn logged_in() -> bool {
 
 /// Whether the Homebrew service is set up to start at the user's login.
 fn starts_at_login() -> bool {
-    std::env::var_os("HOME").is_some_and(|home| {
-        SERVICE_LABELS.iter().any(|label| {
-            Path::new(&home)
-                .join(format!("Library/LaunchAgents/{label}.plist"))
-                .exists()
-        })
+    LABELS.iter().any(|label| {
+        macos_service::agents()
+            .join(format!("{label}.plist"))
+            .exists()
     })
 }
 
@@ -372,7 +391,7 @@ fn service_loaded() -> bool {
 
 /// The Homebrew service: None when not loaded, Some(pid) when loaded.
 fn service_pid() -> Option<Option<u32>> {
-    SERVICE_LABELS.iter().find_map(|label| {
+    LABELS.iter().find_map(|label| {
         let out = Command::new("launchctl")
             .args(["print", &format!("gui/{}/{label}", uid())])
             .output()

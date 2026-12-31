@@ -33,6 +33,8 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
+use crate::macos_service;
+
 #[derive(Parser, Debug, Clone)]
 #[command(version = blessh_core::VERSION, about = "SSH over Bluetooth LE: CoreBluetooth server")]
 pub(crate) struct Args {
@@ -91,6 +93,13 @@ pub fn main(argv: Vec<String>) -> i32 {
     if args.print_name {
         println!("{name}");
         return 0;
+    }
+    if let Some(label) = macos_service::label() {
+        match macos_service::renew(&macos_service::agents(), label) {
+            Ok(None) => {}
+            Ok(Some(f)) => info!("{}: has the command line of this version now", f.display()),
+            Err(e) => warn!("the service's file was left as it is: {e}"),
+        }
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

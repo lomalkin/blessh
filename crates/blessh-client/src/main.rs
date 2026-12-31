@@ -123,6 +123,8 @@ fn version() -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    let args = blessh_server::arguments(args);
     let code = match args.first().map(String::as_str) {
         Some("--ctl") => ctl(&args[1..]),
         None if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) => {
