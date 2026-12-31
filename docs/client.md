@@ -30,6 +30,12 @@ After `blessh` comes a server, `user@server`, or nothing for the list. What
 is not a session is a command of [`blesshctl`](#blesshctl), so a server can
 have the name of a command: `blessh scan` connects to one called `scan`.
 
+The prefix `blessh-` keeps these keys apart from the network's: the same
+name can mean one machine over Bluetooth and another over the network. If
+the key is already known from the network, ssh says so on the first
+connection (`This host key is known by the following other
+names/addresses`). That is as good as comparing the fingerprint.
+
 The same works from `ssh_config`:
 
 ```
@@ -371,6 +377,11 @@ to do.
 
 Finding a server, and `ssh_config`:
 
+* A server that was renamed, a board whose card was written anew for
+  example, can first appear under its old name on Linux: bluetoothd keeps
+  the last name of every address and shows it until it hears the new one.
+  Scan again, or connect by the address. A wrong session does not come of
+  it: `blessh <old name>` refuses a server that says it has another name.
 * The list does not show a server this machine is connected to already,
   nor one whose controller does not advertise while another client is
   connected; `blessh <name>` still reaches the first.

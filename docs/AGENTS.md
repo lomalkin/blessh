@@ -30,8 +30,10 @@ attribution (no `Co-Authored-By` for tools, no "Generated with" lines).
 
 ## How changes get in
 
-Through a pull request to `dev`, one fix or one feature each, squashed
-when merged; a change to the protocol, to other Bluetooth services or to
+Through a pull request that is merged into `dev`, one fix or one feature
+each, squashed. `main` is the last release and moves only with one
+([development.md](development.md#releases)): links to the documentation
+from the program and the packages go to `main`. A change to the protocol, to other Bluetooth services or to
 the system starts with an issue. The rules for sending one, and for
 reporting a problem: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
