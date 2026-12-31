@@ -43,6 +43,7 @@ The same works from `ssh_config`:
 IgnoreUnknown ObscureKeystrokeTiming
 
 Host my-pi
+    # In these two lines my-pi is the name the server advertises.
     ProxyCommand blesshctl proxy my-pi
     HostKeyAlias blessh-my-pi
     ObscureKeystrokeTiming interval:100

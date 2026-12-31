@@ -104,7 +104,9 @@ wget -qO- https://blessh.org/install.sh | sh
 For the server with wget, end that line with `sh -s -- --server`. The
 address runs `install.sh` of the latest release, which checks the package
 against the checksum it carries and installs it with apt; running it again
-installs the latest release over what is there. To read it first, download
+installs the latest release over what is there, which ends sessions over
+Bluetooth: log in again. `blesshctl disable` turns the server off, `sudo apt
+purge blessh` removes everything. To read the script first, download
 `install.sh` from [Releases](https://github.com/lomalkin/blessh/releases)
 and run `sh install.sh` or `sh install.sh --server`.
 
@@ -158,6 +160,7 @@ IgnoreUnknown ObscureKeystrokeTiming
 
 Host my-pi
     User alice
+    # In these two lines my-pi is the name the server advertises.
     ProxyCommand blesshctl proxy my-pi
     HostKeyAlias blessh-my-pi
     ObscureKeystrokeTiming interval:100
