@@ -277,7 +277,16 @@ fn brew() -> Option<PathBuf> {
 /// decided: the service could not answer the prompt in the background.
 fn check_bluetooth() -> Result<(), String> {
     match corebluetooth::permission() {
-        Permission::Allowed => Ok(()),
+        // Homebrew's words for a server that ends at once say nothing.
+        Permission::Allowed => match corebluetooth::is_on(BLUETOOTH_TIMEOUT) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(
+                "Bluetooth is off: switch it on in System Settings, Bluetooth, \
+                              then run this again"
+                    .into(),
+            ),
+            Err(e) => Err(e.to_string()),
+        },
         Permission::Denied => Err(
             "blessh may not use Bluetooth: allow it in System Settings, Privacy & Security, \
              Bluetooth, then run this again"
