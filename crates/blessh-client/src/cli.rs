@@ -33,6 +33,9 @@ and ControlPath=none; the last three can be set on the command line. An
 ssh that hides the rhythm of typing is told to do it with fewer packets,
 unless ObscureKeystrokeTiming is set there or in ssh's configuration.
 
+With -J (or -o ProxyJump=), blessh connects to the first jump host and
+plain ssh goes on from there: `blessh -J my-pi admin@192.168.1.1`.
+
 Without a server, blessh lists the servers in range on a terminal and
 connects to the one whose key you press (1-9, then a-z); 0, q or Esc
 quits. Without a terminal, `blessh` alone is `blesshctl scan`.
@@ -267,15 +270,20 @@ pub fn host_key_alias(target: &str) -> String {
     }
 }
 
+/// The value if `v`, the argument of `-o`, sets the ssh option `name`:
+/// `Name=value` or `Name value` (case-insensitive, as ssh does).
+fn option_value<'a>(v: &'a str, name: &str) -> Option<&'a str> {
+    let v = v.trim_start();
+    let (key, value) = (v.get(..name.len())?, &v[name.len()..]);
+    let between: &[char] = &['=', ' ', '\t'];
+    (key.eq_ignore_ascii_case(name) && value.starts_with(between))
+        .then(|| value.trim_start_matches(between))
+}
+
 /// Whether the arguments already set an ssh option, as `-oName=value`,
-/// `-o Name=value` or `-o Name value` (case-insensitive, as ssh does).
+/// `-o Name=value` or `-o Name value`.
 fn sets_option(args: &[String], name: &str) -> bool {
-    let has = |v: &str| {
-        v.trim_start()
-            .get(..name.len())
-            .is_some_and(|k| k.eq_ignore_ascii_case(name))
-            && v.trim_start()[name.len()..].starts_with(['=', ' '])
-    };
+    let has = |v: &str| option_value(v, name).is_some();
     args.iter().enumerate().any(|(i, a)| {
         a.strip_prefix("-o").is_some_and(|v| {
             if v.is_empty() {
@@ -316,8 +324,168 @@ pub fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
+/// `s` as one word of a ProxyCommand: ssh replaces `%` sequences in it and
+/// gives it to a shell.
 fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    format!("'{}'", s.replace('\'', "'\\''").replace('%', "%%"))
+}
+
+/// The jump of `-J` or `-o ProxyJump=`, and what goes to the hosts on the way
+/// as well.
+#[derive(Debug, PartialEq)]
+pub struct Jump {
+    /// The last host, `[user@]host`, and its port.
+    host: String,
+    port: Option<String>,
+    /// The ones before it, as given.
+    before: Option<String>,
+    /// The file of `-F`.
+    config: Option<String>,
+    /// How many `-v`.
+    verbose: usize,
+}
+
+/// Takes the jump out of ssh's arguments: ssh would make the first
+/// connection itself, over the network. `none` is no jump. Options count
+/// after the destination too, up to the command, as they do for ssh.
+///
+/// A ProxyCommand of the user's is an error: it would replace blessh's, and
+/// the session would not go over Bluetooth.
+pub fn take_jump(args: &[String]) -> Result<(Vec<String>, Option<Jump>), String> {
+    let mut rest = Vec::new();
+    let mut hosts: Option<String> = None;
+    let mut config = None;
+    let mut verbose = 0;
+    let mut destination = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty() && a != "--") else {
+            // Before the destination `--` ends the options for good.
+            if destination || a == "--" {
+                break;
+            }
+            destination = true;
+            rest.push(a.clone());
+            i += 1;
+            continue;
+        };
+        let with_value = flags
+            .char_indices()
+            .find(|(_, c)| SSH_OPTIONS_WITH_VALUE.contains(c));
+        let plain = &flags[..with_value.map_or(flags.len(), |(at, _)| at)];
+        verbose += plain.matches('v').count();
+        // The value is the rest of the argument or the next one.
+        let (option, value, used) = match with_value {
+            Some((at, c)) if at + 1 < flags.len() => (c, Some(&flags[at + 1..]), 1),
+            Some((_, c)) => (c, args.get(i + 1).map(String::as_str), 2),
+            None => (' ', None, 1),
+        };
+        let mut taken = None;
+        match (option, value) {
+            ('J', Some(v)) if hosts.is_some() => {
+                return Err(format!(
+                    "-J {v}: only one jump can be given (use commas for several hosts)"
+                ));
+            }
+            ('J', v) => taken = v,
+            ('o', Some(v)) => {
+                if option_value(v, "ProxyCommand").is_some() {
+                    return Err(
+                        "ProxyCommand cannot be given: it is how blessh connects over Bluetooth"
+                            .into(),
+                    );
+                }
+                taken = option_value(v, "ProxyJump");
+            }
+            ('F', Some(v)) => config = Some(v.to_owned()),
+            _ => {}
+        }
+        if let Some(v) = taken {
+            // The first one counts, as for every option of ssh.
+            hosts.get_or_insert_with(|| v.to_owned());
+            if !plain.is_empty() {
+                rest.push(format!("-{plain}"));
+            }
+        } else {
+            rest.extend(args[i..].iter().take(used).cloned());
+        }
+        i += used;
+    }
+    rest.extend(args[i.min(args.len())..].iter().cloned());
+    let Some(hosts) = hosts.filter(|h| !h.eq_ignore_ascii_case("none")) else {
+        return Ok((rest, None));
+    };
+    let (before, last) = match hosts.rsplit_once(',') {
+        Some((before, last)) => (Some(before.to_owned()), last),
+        None => (None, hosts.as_str()),
+    };
+    let Some((host, port)) = jump_host(last) else {
+        return Err(format!("invalid jump host: \"{last}\""));
+    };
+    if !names_server(&rest) {
+        return Err(format!(
+            "no destination given: blessh -J {hosts} [user@]host"
+        ));
+    }
+    let jump = Jump {
+        host,
+        port,
+        before,
+        config,
+        verbose,
+    };
+    Ok((rest, Some(jump)))
+}
+
+/// The ProxyCommand for a jump, the one ssh makes of `-J` with blessh (`exe`)
+/// in place of ssh: the last host carries the connection to the destination
+/// and is itself reached through the ones before it. So the first host is
+/// the one that is given to blessh without a jump.
+fn jump_command(jump: &Jump, exe: &str) -> String {
+    let mut command = shell_quote(exe);
+    for (name, value) in [
+        ("-p", &jump.port),
+        ("-J", &jump.before),
+        ("-F", &jump.config),
+    ] {
+        if let Some(v) = value {
+            command.push_str(&format!(" {name} {}", shell_quote(v)));
+        }
+    }
+    if jump.verbose > 0 {
+        command.push_str(&format!(" -{}", "v".repeat(jump.verbose.min(3))));
+    }
+    command.push_str(&format!(" -W '[%h]:%p' -- {}", shell_quote(&jump.host)));
+    command
+}
+
+/// A host of `-J` as ssh's destination, and its port: ssh takes a port in a
+/// destination only from `ssh://`, which is left to it. An address with
+/// colons is in brackets, as for ssh; a Bluetooth address needs none.
+fn jump_host(hop: &str) -> Option<(String, Option<String>)> {
+    if hop.starts_with("ssh://") {
+        return (!target_of(hop).is_empty()).then(|| (hop.to_owned(), None));
+    }
+    let at = hop.rfind('@').map_or(0, |i| i + 1);
+    let (user, host) = hop.split_at(at);
+    let (host, port) = if is_address(host) {
+        (host, None)
+    } else if let Some(h) = host.strip_prefix('[') {
+        let (h, after) = h.split_once(']')?;
+        match after.strip_prefix(':') {
+            None if !after.is_empty() => return None,
+            port => (h, port),
+        }
+    } else {
+        host.split_once(':')
+            .map_or((host, None), |(h, p)| (h, Some(p)))
+    };
+    let port = port.filter(|p| !p.is_empty());
+    if host.is_empty() || user == "@" || port.is_some_and(|p| p.parse::<u16>().is_err()) {
+        return None;
+    }
+    Some((format!("{user}{host}"), port.map(str::to_owned)))
 }
 
 /// Whether the arguments name a server; without one, blessh lets the user
@@ -406,14 +574,19 @@ fn keystroke_option(settings: &str) -> Vec<String> {
     }
 }
 
-/// The options blessh gives ssh, to go after the user's own in `args`.
-fn own_options(args: &[String], target: &str, proxy: &str) -> Vec<String> {
+/// The options blessh gives ssh, to go after the user's own in `args`:
+/// for a session with the server `target`, or, without one, with a host
+/// behind a jump. That is a host of the network, whose key has its own name.
+fn own_options(args: &[String], target: Option<&str>, proxy: &str) -> Vec<String> {
     let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
-    if !sets_option(args, "HostKeyAlias") {
-        own.push("-o".into());
-        own.push(format!("HostKeyAlias={}", host_key_alias(target)));
+    if let Some(target) = target {
+        if !sets_option(args, "HostKeyAlias") {
+            own.push("-o".into());
+            own.push(format!("HostKeyAlias={}", host_key_alias(target)));
+        }
     }
-    // BLE is slow: compress unless told otherwise.
+    // BLE is slow: compress unless told otherwise. Behind a jump too: what
+    // the first host carries is encrypted already and does not compress.
     if !sets_option(args, "Compression") {
         own.push("-o".into());
         own.push("Compression=yes".into());
@@ -434,10 +607,7 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
         return std::io::Error::other(format!("no destination given\n\n{USAGE}"));
     };
     let target = target_of(&args[dest]);
-    let exe = match std::env::current_exe() {
-        Ok(p) => p.to_string_lossy().into_owned(),
-        Err(_) => "blessh".into(),
-    };
+    let exe = this_program();
     let extra = std::env::var("BLESSH_PROXY_ARGS").unwrap_or_default();
     let proxy = format!(
         "{} --ctl proxy {}{}",
@@ -452,7 +622,25 @@ pub fn exec_ssh(args: &[String], device: Option<&str>) -> std::io::Error {
             None => shell_quote(&target),
         }
     );
-    let mut own = own_options(args, &target, &proxy);
+    run_ssh(args, own_options(args, Some(&target), &proxy))
+}
+
+/// Runs ssh to the destination in `args` through `jump`, whose first host
+/// blessh connects to; returns only on error.
+pub fn exec_jump(args: &[String], jump: &Jump) -> std::io::Error {
+    let proxy = jump_command(jump, &this_program());
+    run_ssh(args, own_options(args, None, &proxy))
+}
+
+fn this_program() -> String {
+    match std::env::current_exe() {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(_) => "blessh".into(),
+    }
+}
+
+/// Runs ssh with blessh's options `own` after the user's.
+fn run_ssh(args: &[String], mut own: Vec<String>) -> std::io::Error {
     // Asked with blessh's options: with a ProxyCommand ssh looks up no name.
     if let Some(settings) = ssh_arguments(args, own.clone()).and_then(|a| ssh_settings(&a)) {
         own.extend(keystroke_option(&settings));
@@ -560,7 +748,7 @@ mod tests {
     fn a_control_path_of_the_command_line_comes_before_none() {
         let run = |args: &[&str]| {
             let args = v(args);
-            ssh_arguments(&args, own_options(&args, "pi", "relay pi")).unwrap()
+            ssh_arguments(&args, own_options(&args, Some("pi"), "relay pi")).unwrap()
         };
         assert_eq!(
             run(&["pi", "ls"]),
@@ -587,6 +775,156 @@ mod tests {
             let out = run(&[given, &["--", "pi"]].concat());
             assert_eq!(out[..given.len()], v(given));
             assert_eq!(out[out.len() - 3..], v(&["ControlPath=none", "--", "pi"]));
+        }
+    }
+
+    fn jump(args: &[&str]) -> (Vec<String>, String) {
+        let (rest, jump) = take_jump(&v(args)).unwrap();
+        (rest, jump_command(&jump.unwrap(), "/bin/blessh"))
+    }
+
+    #[test]
+    fn a_jump_is_blessh_to_the_first_host() {
+        let to = |host: &str| format!("'/bin/blessh' -W '[%h]:%p' -- '{host}'");
+        for (args, rest) in [
+            (&["-J", "b", "pi", "ls"][..], &["pi", "ls"][..]),
+            (&["-Jb", "pi"], &["pi"]),
+            (&["-tJ", "b", "pi"], &["-t", "pi"]),
+            (&["-o", "ProxyJump=b", "pi"], &["pi"]),
+            (&["-oproxyjump b", "pi"], &["pi"]),
+            (&["-to", "ProxyJump = b", "pi"], &["-t", "pi"]),
+            // The first one counts, as for every option.
+            (&["-J", "b", "-o", "ProxyJump=c", "pi"], &["pi"]),
+            // ssh takes options after the destination too.
+            (
+                &["pi", "-J", "b", "ls", "-J", "c"],
+                &["pi", "ls", "-J", "c"],
+            ),
+            // What `scp -S blessh -J b` runs.
+            (
+                &[
+                    "-x",
+                    "-oRemoteCommand=none",
+                    "-J",
+                    "b",
+                    "-l",
+                    "al",
+                    "--",
+                    "pi",
+                    "scp",
+                ],
+                &["-x", "-oRemoteCommand=none", "-l", "al", "--", "pi", "scp"],
+            ),
+        ] {
+            assert_eq!(jump(args), (v(rest), to("b")), "{args:?}");
+        }
+        for (hop, host) in [
+            ("al@b", "al@b"),
+            ("al@AA:BB:CC:DD:EE:FF", "al@AA:BB:CC:DD:EE:FF"),
+            ("[AA:BB:CC:DD:EE:FF]", "AA:BB:CC:DD:EE:FF"),
+            ("ssh://al@b:2222", "ssh://al@b:2222"),
+            ("o'b%", "o'\\''b%%"),
+        ] {
+            assert_eq!(jump(&["-J", hop, "pi"]).1, to(host), "{hop}");
+        }
+    }
+
+    #[test]
+    fn the_hosts_after_the_first_are_ssh_s() {
+        // The last host is reached through the ones before it, as with ssh;
+        // of `-F` and `-v` they get their part, of other options nothing.
+        assert_eq!(
+            jump(&[
+                "-vF",
+                "my conf",
+                "-i",
+                "k",
+                "-vv",
+                "-vJ",
+                "a:1,al@b:22",
+                "-p",
+                "9",
+                "pi"
+            ]),
+            (
+                v(&["-vF", "my conf", "-i", "k", "-vv", "-v", "-p", "9", "pi"]),
+                "'/bin/blessh' -p '22' -J 'a:1' -F 'my conf' -vvv -W '[%h]:%p' -- 'al@b'".into()
+            )
+        );
+        assert_eq!(
+            jump(&["-J", "a,[fe80::1]:22", "pi"]).1,
+            "'/bin/blessh' -p '22' -J 'a' -W '[%h]:%p' -- 'fe80::1'"
+        );
+        // What the first of these runs: blessh to `a`, then ssh.
+        assert_eq!(
+            jump(&["-J", "a", "-W", "[pi]:22", "--", "b"]),
+            (
+                v(&["-W", "[pi]:22", "--", "b"]),
+                "'/bin/blessh' -W '[%h]:%p' -- 'a'".into()
+            )
+        );
+        // The destination's key has its own name, and its stream is the one
+        // that can be compressed.
+        let own = |args: &[&str]| own_options(&v(args), None, "relay").join(" ");
+        assert_eq!(
+            own(&["pi"]),
+            "-o ProxyCommand=relay -o Compression=yes -o ControlPath=none"
+        );
+        assert_eq!(
+            own(&["-o", "Compression=no", "pi"]),
+            "-o ProxyCommand=relay -o ControlPath=none"
+        );
+    }
+
+    #[test]
+    fn without_a_jump_the_arguments_stay() {
+        for args in [
+            &["pi"][..],
+            &[],
+            &["alice@"],
+            &["pi", "ssh", "-J", "b", "x"],
+            &["pi", "--", "-J", "b"],
+            &["--", "pi", "-J", "b"],
+            &["-i", "-J", "pi"],
+            &["-vW", "h:80", "pi"],
+            &["-W", "[fe80::1]:22", "pi"],
+            &["-J"],
+            &["-o"],
+        ] {
+            let args = v(args);
+            assert_eq!(take_jump(&args), Ok((args.clone(), None)), "{args:?}");
+        }
+        for none in [&["-J", "none"][..], &["-oProxyJump=None"], &["-Jnone"]] {
+            let args = v(&[none, &["pi", "ls"]].concat());
+            assert_eq!(take_jump(&args), Ok((v(&["pi", "ls"]), None)));
+        }
+    }
+
+    #[test]
+    fn what_a_jump_cannot_be() {
+        for (args, says) in [
+            (&["-J", "a", "-J", "b", "pi"][..], "only one jump"),
+            (&["-J", "none", "-J", "b", "pi"], "only one jump"),
+            (&["-J", "b"], "no destination given: blessh -J b"),
+            (&["-J", "b", "alice@"], "no destination given"),
+            (&["-J", "", "pi"], "invalid jump host: \"\""),
+            (&["-J", "a,", "pi"], "invalid jump host"),
+            (&["-J", "@b", "pi"], "invalid jump host"),
+            (&["-J", "al@", "pi"], "invalid jump host"),
+            (&["-J", "b:ssh", "pi"], "invalid jump host"),
+            (&["-J", "fe80::1", "pi"], "invalid jump host"),
+            (&["-J", "[fe80::1", "pi"], "invalid jump host"),
+            (&["-J", "[b]x", "pi"], "invalid jump host"),
+            (&["-J", "ssh://", "pi"], "invalid jump host"),
+            (
+                &["-o", "ProxyCommand=nc %h %p", "pi"],
+                "ProxyCommand cannot",
+            ),
+            (&["-oproxycommand none", "pi"], "ProxyCommand cannot"),
+            (&["pi", "-to", "ProxyCommand\tx"], "ProxyCommand cannot"),
+        ] {
+            let e = take_jump(&v(args)).unwrap_err();
+            assert!(e.contains(says), "{args:?}: {e}");
         }
     }
 
