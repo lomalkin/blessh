@@ -56,6 +56,11 @@ What to do after the upgrade:
   refused. See "A jump through the board" in `docs/client.md`.
 * On a Mac the line before the session shows the present name of a renamed
   server, not the one macOS remembers.
+* **On Linux a second `blessh` to the same server no longer ends the first.** It
+  scanned for a moment although the link was there, and Linux's Bluetooth
+  service then dropped the link half a minute later, in a third of our trials.
+  A login to another server and the list of servers can still do it: "Known
+  limits" in `docs/client.md`.
 * On Linux a session ends when the kernel closed its Bluetooth channel after a
   damaged packet, on the client and on the server. It used to stand still and
   keep a processor busy; on the server it also kept one of the four places.
