@@ -215,6 +215,8 @@ is ssh's, as with `ssh -J`:
   the destination only. The user of each host is `user@`, or what
   `~/.ssh/config` says for it. A Bluetooth address can stand for the first
   name; a port given with it has no meaning.
+* The session with the destination is compressed, as every session of
+  `blessh`: all of it crosses Bluetooth. `-o Compression=no` turns it off.
 * `-o ProxyJump=` on the command line is the same as `-J`. A `ProxyJump` in
   `~/.ssh/config` for a server that `blessh` connects to has no effect.
 * `scp -S blessh -J alice@my-pi notes.txt admin@192.168.1.1:` copies a file

@@ -559,8 +559,7 @@ fn keystroke_option(settings: &str) -> Vec<String> {
 
 /// The options blessh gives ssh, to go after the user's own in `args`:
 /// for a session with the server `target`, or, without one, with a host
-/// behind a jump. That is a host of the network, whose key has its own name;
-/// only the session that carries it is blessh's.
+/// behind a jump. That is a host of the network, whose key has its own name.
 fn own_options(args: &[String], target: Option<&str>, proxy: &str) -> Vec<String> {
     let mut own = vec!["-o".to_owned(), format!("ProxyCommand={proxy}")];
     if let Some(target) = target {
@@ -568,11 +567,12 @@ fn own_options(args: &[String], target: Option<&str>, proxy: &str) -> Vec<String
             own.push("-o".into());
             own.push(format!("HostKeyAlias={}", host_key_alias(target)));
         }
-        // BLE is slow: compress unless told otherwise.
-        if !sets_option(args, "Compression") {
-            own.push("-o".into());
-            own.push("Compression=yes".into());
-        }
+    }
+    // BLE is slow: compress unless told otherwise. Behind a jump too: what
+    // the first host carries is encrypted already and does not compress.
+    if !sets_option(args, "Compression") {
+        own.push("-o".into());
+        own.push("Compression=yes".into());
     }
     // ssh asks a ControlMaster before it starts the ProxyCommand, and the
     // user's configuration can lead it to one that runs over the network.
@@ -846,10 +846,16 @@ mod tests {
                 "'/bin/blessh' -W '[%h]:%p' -- 'a'".into()
             )
         );
-        let own = own_options(&v(&["pi"]), None, "relay");
+        // The destination's key has its own name, and its stream is the one
+        // that can be compressed.
+        let own = |args: &[&str]| own_options(&v(args), None, "relay").join(" ");
         assert_eq!(
-            own,
-            v(&["-o", "ProxyCommand=relay", "-o", "ControlPath=none"])
+            own(&["pi"]),
+            "-o ProxyCommand=relay -o Compression=yes -o ControlPath=none"
+        );
+        assert_eq!(
+            own(&["-o", "Compression=no", "pi"]),
+            "-o ProxyCommand=relay -o ControlPath=none"
         );
     }
 

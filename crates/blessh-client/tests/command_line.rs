@@ -82,7 +82,7 @@ fn a_jump_starts_blessh_for_its_first_host() {
     let out = ssh.arguments(&["-J", "alice@b,c", "pi", "ls"]);
     let expected = format!(
         "ARG<-o>\nARG<ProxyCommand='{}' -J 'alice@b' -W '[%h]:%p' -- 'c'>\n\
-         ARG<-o>\nARG<ControlPath=none>\nARG<pi>\nARG<ls>\n",
+         ARG<-o>\nARG<Compression=yes>\nARG<-o>\nARG<ControlPath=none>\nARG<pi>\nARG<ls>\n",
         env!("CARGO_BIN_EXE_blessh")
     );
     assert_eq!(out, expected);
