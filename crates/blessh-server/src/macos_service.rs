@@ -49,6 +49,22 @@ pub(crate) fn arguments(args: &[String], valid: impl Fn(&[String]) -> bool) -> V
     [&run[..], options].concat()
 }
 
+/// The options in `args` that `arguments` drops.
+pub(crate) fn dropped(args: &[String], valid: impl Fn(&[String]) -> bool) -> Option<String> {
+    let options = after_run(args);
+    (!valid(options)).then(|| options.join(" "))
+}
+
+/// The command line in the service's file; empty without one.
+pub(crate) fn line(agents: &Path, label: &str) -> Vec<String> {
+    let text = fs::read_to_string(agents.join(format!("{label}.plist"))).unwrap_or_default();
+    let line = command_line(&text).map(|(_, args)| args);
+    line.unwrap_or_default()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What follows the word `run`; nothing without it.
 fn after_run<T: AsRef<str>>(args: &[T]) -> &[T] {
     let run = args.iter().position(|a| a.as_ref() == "run");
@@ -240,6 +256,9 @@ mod tests {
         for line in [own.clone(), v(&["old", "run", "--name", "my-mac"])] {
             assert_eq!(arguments(&line, |_| true), own);
             assert_eq!(arguments(&line, |o| o.is_empty()), run);
+            assert_eq!(dropped(&line, |_| true), None);
+            let named = Some("--name my-mac".to_owned());
+            assert_eq!(dropped(&line, |o| o.is_empty()), named);
         }
     }
 
@@ -281,6 +300,10 @@ mod tests {
         assert!(renew(&mac.agents(), LABELS[0]).unwrap().is_some());
         assert_eq!(mac.read(LABELS[0]), line(&["--ctl", "run"]));
         assert_eq!(renew(&mac.agents(), LABELS[0]), Ok(None));
+        let written = super::line(&mac.agents(), LABELS[0]);
+        assert_eq!(written[1..3], ["--ctl", "run"]);
+        assert_eq!(written[3..], options);
+        assert!(super::line(&mac.agents(), LABELS[1]).is_empty());
     }
 
     #[test]

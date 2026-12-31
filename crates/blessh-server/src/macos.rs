@@ -69,7 +69,7 @@ pub(crate) struct Args {
 /// Whether the server takes these options.
 pub(crate) fn valid(options: &[String]) -> bool {
     let argv = std::iter::once("run").chain(options.iter().map(String::as_str));
-    Args::try_parse_from(argv).is_ok()
+    Args::try_parse_from(argv).is_ok_and(|a| !a.name.is_some_and(|n| name::check(&n).is_err()))
 }
 
 /// How long a client has for its channel hello.
@@ -105,6 +105,10 @@ pub fn main(argv: Vec<String>) -> i32 {
             Ok(None) => {}
             Ok(Some(f)) => info!("{}: has the command line of this version now", f.display()),
             Err(e) => warn!("the service's file was left as it is: {e}"),
+        }
+        let line: Vec<String> = std::env::args().collect();
+        if let Some(o) = macos_service::dropped(&line, valid) {
+            warn!("the options in the service's file are not valid, none of them is used: {o}");
         }
     }
     let rt = tokio::runtime::Builder::new_current_thread()

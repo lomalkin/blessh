@@ -62,7 +62,8 @@ Homebrew leaves the service's own file,
 launchd keeps the command line it read there until the next login. The new
 version serves with the line of an older one too, and when it starts it
 writes its own line into the file; options that were added after `run` and
-what else is in the file stay. A line that was changed in another way is
+what else is in the file stay. If one of the options is not valid, the server
+runs without any of them; its log and `blesshctl status` say so. A line that was changed in another way is
 left alone, and `blesshctl status` says `Service file  left as it is` and
 why.
 

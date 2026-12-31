@@ -23,7 +23,7 @@ use blessh_ble::corebluetooth::{self, Permission};
 use clap::Parser;
 
 use crate::{
-    macos::{server_name, NAME_FILE, SSHD_PORT},
+    macos::{server_name, valid, NAME_FILE, SSHD_PORT},
     macos_service::{self, LABELS},
 };
 
@@ -204,6 +204,15 @@ fn status() -> i32 {
                 check("Service file", "left as it is", Level::Note, "see Service");
                 left_alone = Some(e);
             }
+        }
+        let line = macos_service::line(&macos_service::agents(), label);
+        if let Some(o) = macos_service::dropped(&line, valid) {
+            check(
+                "Service options",
+                "none used",
+                Level::Note,
+                &format!("not valid: {o}"),
+            );
         }
     }
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
