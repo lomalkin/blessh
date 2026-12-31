@@ -515,7 +515,8 @@ pub(crate) fn effective(file: &str) -> Result<Effective, String> {
         settings::ADAPTER,
         vars.adapter.is_some(),
     );
-    // The settings file names the default; that is not a setting made.
+    // A settings file made before 0.5.0 names the default; that is not a
+    // setting made.
     let max_sessions_from = from(
         "max_sessions",
         "--max-sessions",

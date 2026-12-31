@@ -14,13 +14,13 @@
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, TcpStream},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
 
 use blessh_ble::corebluetooth::{self, Permission};
-use clap::Parser;
 
 use crate::{
     macos::{server_name, valid, NAME_FILE, SSHD_PORT},
@@ -34,14 +34,13 @@ const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
 const PLIST_TEMPLATE: &str = include_str!("../../../packaging/macos/org.blessh.sshd.plist");
 const SSHD_CONFIG_TEXT: &str = include_str!("../../../packaging/macos/sshd_config");
 const FORMULA: &str = "blessh";
+/// How long macOS may take to say whether Bluetooth is on.
+const BLUETOOTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the Bluetooth permission prompt may wait for an answer.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Parser, Debug)]
-struct Args {}
-
 pub fn main(cmd: &str, argv: Vec<String>) -> i32 {
-    let _ = Args::parse_from(argv);
+    crate::no_options(cmd, argv);
     // SAFETY: no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!(
@@ -91,11 +90,8 @@ fn enable() -> Result<(), String> {
     }
     check_bluetooth()?;
 
-    let plist = PLIST_TEMPLATE.replace("@PORT@", &SSHD_PORT.to_string());
     let installed = std::fs::read_to_string(DAEMON_PLIST).ok();
-    let up_to_date = installed
-        .as_deref()
-        .is_some_and(|i| without_comment(i) == without_comment(&plist))
+    let up_to_date = installed.as_deref().is_some_and(is_this_versions)
         && daemon_loaded()
         && Path::new(SSHD_CONFIG).exists()
         && Path::new(HOST_KEY).exists();
@@ -105,7 +101,7 @@ fn enable() -> Result<(), String> {
                 "127.0.0.1 port {SSHD_PORT} is used by another program; the sshd job needs it"
             ));
         }
-        install_daemon(&plist)?;
+        install_daemon(&daemon_plist())?;
     }
 
     // Homebrew leaves the file of a service that runs as it is.
@@ -158,22 +154,15 @@ fn disable() -> Result<(), String> {
 fn status() -> i32 {
     use crate::report::{check, info, Level};
     let running = service_pid();
+    let mut bluetooth = false;
     if logged_in() {
-        match corebluetooth::permission() {
-            Permission::Allowed => check("Bluetooth", "allowed", Level::Ok, ""),
-            Permission::Undecided => check(
-                "Bluetooth",
-                "not decided yet",
-                Level::Note,
-                "blesshctl enable asks",
-            ),
-            Permission::Denied => check(
-                "Bluetooth",
-                "denied",
-                Level::Fail,
-                "System Settings, Privacy & Security, Bluetooth",
-            ),
-        }
+        let (line, usable) = bluetooth_check(
+            corebluetooth::permission(),
+            || corebluetooth::is_on(BLUETOOTH_TIMEOUT),
+            running.is_some(),
+        );
+        println!("{line}");
+        bluetooth = usable;
         match running {
             Some(Some(pid)) => check("Server", &format!("running (pid {pid})"), Level::Ok, ""),
             Some(None) => check(
@@ -218,7 +207,11 @@ fn status() -> i32 {
     let sshd = Path::new(DAEMON_PLIST).exists() && daemon_loaded();
     println!(
         "{}",
-        sshd_job_check(sshd, running.is_some() || starts_at_login())
+        sshd_job_check(
+            sshd,
+            sshd_job_is_old(),
+            running.is_some() || starts_at_login()
+        )
     );
     check(
         "Visible",
@@ -244,7 +237,7 @@ fn status() -> i32 {
             &prefix.join("var/log/blessh.log").display().to_string(),
         );
     }
-    if matches!(running, Some(Some(_))) && sshd {
+    if bluetooth && matches!(running, Some(Some(_))) && sshd {
         0
     } else {
         3
@@ -284,7 +277,16 @@ fn brew() -> Option<PathBuf> {
 /// decided: the service could not answer the prompt in the background.
 fn check_bluetooth() -> Result<(), String> {
     match corebluetooth::permission() {
-        Permission::Allowed => Ok(()),
+        // Homebrew's words for a server that ends at once say nothing.
+        Permission::Allowed => match corebluetooth::is_on(BLUETOOTH_TIMEOUT) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(
+                "Bluetooth is off: switch it on in System Settings, Bluetooth, \
+                              then run this again"
+                    .into(),
+            ),
+            Err(e) => Err(e.to_string()),
+        },
         Permission::Denied => Err(
             "blessh may not use Bluetooth: allow it in System Settings, Privacy & Security, \
              Bluetooth, then run this again"
@@ -318,11 +320,55 @@ fn starts_at_login() -> bool {
     })
 }
 
+/// The line of Bluetooth, and whether a server can use it. Without it a
+/// server that is `started` ends and is started again, over and over, and can
+/// look as if it ran.
+fn bluetooth_check(
+    permission: Permission,
+    is_on: impl FnOnce() -> io::Result<bool>,
+    started: bool,
+) -> (String, bool) {
+    use crate::report::{check_line, Level};
+    let line = |state: &str, level, hint: &str| check_line("Bluetooth", state, level, hint);
+    match permission {
+        Permission::Allowed => match is_on() {
+            Ok(true) => (line("on, allowed", Level::Ok, ""), true),
+            Ok(false) => (
+                line("off", Level::Fail, "System Settings, Bluetooth"),
+                false,
+            ),
+            Err(e) => (line("not usable", Level::Fail, &e.to_string()), false),
+        },
+        Permission::Undecided => {
+            let level = if started { Level::Fail } else { Level::Note };
+            (
+                line("not decided yet", level, "blesshctl enable asks"),
+                false,
+            )
+        }
+        Permission::Denied => (
+            line(
+                "denied",
+                Level::Fail,
+                "System Settings, Privacy & Security, Bluetooth",
+            ),
+            false,
+        ),
+    }
+}
+
 /// The line of the sshd job. Without the job a server that is set up runs
 /// and refuses every session, so there it is a failure.
-fn sshd_job_check(installed: bool, server_set_up: bool) -> String {
+fn sshd_job_check(installed: bool, old: bool, server_set_up: bool) -> String {
     use crate::report::{check_line, Level};
-    if installed {
+    if installed && old {
+        check_line(
+            "sshd job",
+            "of another version",
+            Level::Note,
+            "works; blesshctl enable brings it up to date",
+        )
+    } else if installed {
         let state = format!("127.0.0.1 port {SSHD_PORT}");
         check_line("sshd job", &state, Level::Ok, "")
     } else if server_set_up {
@@ -370,6 +416,21 @@ fn run_quiet(c: &mut Command) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// The sshd job's file as this version installs it.
+fn daemon_plist() -> String {
+    PLIST_TEMPLATE.replace("@PORT@", &SSHD_PORT.to_string())
+}
+
+fn is_this_versions(plist: &str) -> bool {
+    without_comment(plist) == without_comment(&daemon_plist())
+}
+
+/// Whether the installed sshd job is that of another version. An upgrade
+/// leaves it: Homebrew does not run as root.
+pub(crate) fn sshd_job_is_old() -> bool {
+    std::fs::read_to_string(DAEMON_PLIST).is_ok_and(|p| !is_this_versions(&p))
 }
 
 fn daemon_loaded() -> bool {
@@ -421,7 +482,9 @@ fn port_taken() -> bool {
 fn install_daemon(plist: &str) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("blessh-enable-{}", std::process::id()));
     let write = |dir: &Path| -> io::Result<()> {
-        std::fs::create_dir_all(dir)?;
+        // Root installs what is in it: a directory of our own, not one that
+        // somebody made before.
+        std::fs::DirBuilder::new().mode(0o700).create(dir)?;
         std::fs::write(dir.join("plist"), plist)?;
         std::fs::write(dir.join("sshd_config"), SSHD_CONFIG_TEXT)
     };
@@ -477,6 +540,24 @@ mod tests {
     }
 
     #[test]
+    fn a_server_needs_bluetooth_on_and_allowed() {
+        let never = || -> io::Result<bool> { panic!("asked without the permission") };
+        let (line, usable) = bluetooth_check(Permission::Allowed, || Ok(true), true);
+        assert!(line.contains("OK") && usable);
+        let (line, usable) = bluetooth_check(Permission::Allowed, || Ok(false), true);
+        assert!(line.contains("off") && line.contains("FAIL") && !usable);
+        let gone = || Err(io::Error::other("this machine has no Bluetooth LE"));
+        let (line, usable) = bluetooth_check(Permission::Allowed, gone, true);
+        assert!(line.contains("no Bluetooth LE") && line.contains("FAIL") && !usable);
+        let (line, usable) = bluetooth_check(Permission::Denied, never, true);
+        assert!(line.contains("denied") && line.contains("FAIL") && !usable);
+        for (started, level) in [(true, "FAIL"), (false, "NOTE")] {
+            let (line, usable) = bluetooth_check(Permission::Undecided, never, started);
+            assert!(line.contains(level) && !usable, "{line}");
+        }
+    }
+
+    #[test]
     fn another_comment_does_not_make_another_job() {
         let old = PLIST_TEMPLATE.replace("installed by", "of an older version, installed by");
         assert_ne!(old, PLIST_TEMPLATE);
@@ -490,9 +571,18 @@ mod tests {
 
     #[test]
     fn a_missing_sshd_job_fails_only_where_the_server_is_set_up() {
-        assert!(sshd_job_check(true, true).contains("OK"));
-        let refusing = sshd_job_check(false, true);
+        assert!(sshd_job_check(true, false, true).contains("OK"));
+        let refusing = sshd_job_check(false, false, true);
         assert!(refusing.contains("FAIL") && refusing.contains("sessions are refused"));
-        assert!(sshd_job_check(false, false).contains("NOTE"));
+        assert!(sshd_job_check(false, false, false).contains("NOTE"));
+    }
+
+    #[test]
+    fn a_job_of_another_version_is_noticed() {
+        assert!(is_this_versions(&daemon_plist()));
+        let old = daemon_plist().replace("<key>Instances</key>", "<key>Other</key>");
+        assert!(!is_this_versions(&old));
+        let line = sshd_job_check(true, true, true);
+        assert!(line.contains("NOTE") && line.contains("blesshctl enable"));
     }
 }

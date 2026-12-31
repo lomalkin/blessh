@@ -87,6 +87,7 @@ public key, to log its fingerprint.
 | S-9 | Info | Accepted | The daemon is trusted for the audit fields it passes on |
 | S-10 | Info | Fixed before the first release | Integer overflow in the session helper's `--timeout` |
 | S-11 | Medium | Fixed before the first release | BLE logins did not follow the system SSH server's policy |
+| S-12 | Low | Accepted, number of connections limited | On a Mac local programs reach sshd on 127.0.0.1 also when Remote Login is off |
 
 ### S-1 Forged journal entries through CLOSE messages
 
@@ -232,6 +233,15 @@ Fixed: `/etc/blessh/sshd_config` only includes `/etc/ssh/sshd_config`,
 the system host keys are used, and `blesshctl status` prints the
 resulting policy (passwords, root login, allowed users). Settings for BLE alone can
 go above the `Include`. `tests/e2e-package.sh` checks this in CI.
+
+### S-12 sshd on the loopback address of a Mac
+
+The macOS server reaches the system's sshd through a launchd job that
+listens on 127.0.0.1 port 22022. So any program on that Mac can connect to
+it and try logins, also when Remote Login is off. Nothing outside the Mac
+can. The job starts at most 42 sshd at a time, as Apple's does for Remote
+Login; before 0.5.0 it had no limit. A program that holds all 42 keeps logins
+over Bluetooth out for as long. `blesshctl disable` removes the job.
 
 ## Verification
 

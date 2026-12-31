@@ -241,6 +241,11 @@ async fn find(
             }
         }
     }
+    if let Some(s) = search.as_deref_mut() {
+        if let Some(dev) = linked(adapter, s).await? {
+            return Ok(Some(dev));
+        }
+    }
     // Without the service UUID as a filter: with it, BlueZ may not record
     // the name a server sends in its scan response. Devices are matched by
     // their advertised UUIDs below.
@@ -316,9 +321,8 @@ async fn find(
             // advertise while connected: a device seen in this scan or
             // connected whose name matches is a candidate all the same, and
             // its INFO tells.
-            let named = list.is_none()
-                && target.is_some_and(|t| name::same(t, &name) || name::same(t, &alias))
-                && heard;
+            let named =
+                list.is_none() && target.is_some_and(|t| is_named(t, &name, &alias)) && heard;
             if !is_candidate(advertises, heard, target_addr, named) {
                 continue;
             }
@@ -346,6 +350,35 @@ async fn find(
             }
         }
     }
+}
+
+/// The server with the name looked for, if this machine has a link to it
+/// already, as with another session open. It is found without a scan: when
+/// a scan hears a server that this machine is connected to, bluetoothd takes
+/// the link down 30 s later, and the sessions on it end (docs/client.md,
+/// "Known limits"). INFO tells whether it is the right one, as after a scan.
+async fn linked(adapter: &Adapter, search: &mut Search) -> Result<Option<Device>> {
+    for addr in adapter.device_addresses().await? {
+        let dev = adapter.device(addr)?;
+        if !dev.is_connected().await.unwrap_or(false) {
+            continue;
+        }
+        let name = dev.name().await.ok().flatten().unwrap_or_default();
+        let alias = dev.alias().await.unwrap_or_default();
+        let wanted = search.wanted().to_owned();
+        if is_named(&wanted, &name, &alias) && search.hears(&addr.to_string(), Some(&wanted), false)
+        {
+            debug!("{addr}: this machine has a link to it; no scan");
+            return Ok(Some(dev));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether bluetoothd knows a device under the name asked for: the name it
+/// has for it, or an alias somebody gave it.
+fn is_named(wanted: &str, name: &str, alias: &str) -> bool {
+    name::same(wanted, name) || name::same(wanted, alias)
 }
 
 /// Whether a device bluetoothd knows can be the server: the address asked
@@ -462,21 +495,17 @@ fn eatt_hint() -> Option<String> {
 struct DeviceLock(Option<std::fs::File>);
 
 impl DeviceLock {
-    fn path(addr: Address) -> Option<std::path::PathBuf> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        Some(dir.join(format!("blessh-{}.lock", addr.to_string().replace(':', ""))))
+    /// The file's name.
+    fn name(addr: Address) -> String {
+        format!("blessh-{}.lock", addr.to_string().replace(':', ""))
     }
 
     async fn shared(addr: Address) -> Self {
-        let Some(path) = Self::path(addr) else {
-            return Self(None);
-        };
-        let file = match Self::open(&path) {
+        let name = Self::name(addr);
+        let file = match crate::cache::open_lock(&name, true) {
             Ok(f) => f,
             Err(e) => {
-                debug!("cannot open lock file {}: {e}", path.display());
+                debug!("cannot open the lock file {name}, not sharing the link: {e}");
                 return Self(None);
             }
         };
@@ -491,15 +520,6 @@ impl DeviceLock {
         }
         warn!("another blessh still uses {addr}, connecting anyway");
         Self(None)
-    }
-
-    fn open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path)
     }
 
     /// Takes the shared lock, unless another instance is just leaving. An
@@ -898,10 +918,7 @@ async fn release(dev: &Device, link: AttLink, disconnect: bool) {
 /// Whether another blessh of this user holds the device's lock.
 fn others_use(addr: Address) -> bool {
     use std::os::fd::AsRawFd;
-    let Some(path) = DeviceLock::path(addr) else {
-        return false;
-    };
-    match std::fs::File::open(path) {
+    match crate::cache::open_lock(&DeviceLock::name(addr), false) {
         Ok(f) => (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) != 0,
         Err(_) => false,
     }
@@ -1269,8 +1286,8 @@ async fn relay_gatt<T: PacketTx>(mut link: Link, mut rx: GattRx, mut tx: T) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_name, adapter_off, channel_line, eatt_channels, is_busy, is_candidate, link_failed,
-        no_adapter, protocol, shared_info, transports, Chosen, DeviceLock,
+        adapter_name, adapter_off, channel_line, eatt_channels, is_busy, is_candidate, is_named,
+        link_failed, no_adapter, protocol, shared_info, transports, Chosen, DeviceLock,
     };
 
     #[test]
@@ -1395,7 +1412,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("blessh-lock-test-{}", std::process::id()));
         let info = "name=mac;psm=192;chan=1;s2c_sdu=64;gatt=0";
         let enter = || {
-            let f = DeviceLock::open(&path).unwrap();
+            let f = crate::cache::open_in_shared(&path, true).unwrap();
             assert!(DeviceLock::join(&f));
             DeviceLock(Some(f))
         };
@@ -1463,6 +1480,14 @@ mod tests {
         assert!(is_candidate(false, false, true, false));
         assert!(is_candidate(false, true, false, true));
         assert!(!is_candidate(false, true, false, false));
+    }
+
+    #[test]
+    fn a_device_is_known_by_its_name_or_its_alias() {
+        assert!(is_named("My-Pi", "my-pi", "my-pi"));
+        assert!(is_named("kitchen", "my-pi", "kitchen"));
+        assert!(!is_named("my-pi", "", "AA-BB-CC-DD-EE-FF"));
+        assert!(!is_named("my-pi", "attic", "attic"));
     }
 
     #[test]

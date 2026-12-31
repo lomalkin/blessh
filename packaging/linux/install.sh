@@ -118,7 +118,9 @@ EOF
         fail "$file does not match its checksum; nothing was installed"
     chmod 644 "$tmp/$file"
     say "installing $file"
-    $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$tmp/$file" < /dev/null
+    # Nobody can answer dpkg here: a configuration file that was edited stays.
+    $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+        -o Dpkg::Options::=--force-confold "$tmp/$file" < /dev/null
     if [ -n "$server" ]; then
         unblock_bluetooth
         say "turning the server on"
